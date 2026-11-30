@@ -1,0 +1,35 @@
+# Overlay for running the containers on a separate Linux PC with an NVIDIA GPU while
+# the Synology NAS keeps the media. Layered ON TOP of the NAS overlay, not instead of it:
+#
+#   COMPOSE_FILE=compose.yaml:compose.nas.yml:compose.pc.yml
+#
+# Everything compose.nas.yml does still applies unchanged -- Caddy keeps its macvlan
+# address (CADDY_LAN_IP), so the router's 443 forward and the Pi-hole records do not
+# move; the dashboard container still runs the scripts. What makes that work is that
+# the PC mirrors the NAS's paths (scripts/pc-migrate.sh sets this up):
+#
+#   /volume1/media    NFS mount of the NAS's Volume 1 media share   (MEDIA_ROOT)
+#   /volume2/media2   NFS mount of the NAS's Volume 2 media share   (MOVIES_ROOT)
+#   /volume1/docker/appdata   LOCAL SSD directory                   (CONFIG_ROOT)
+#
+# so .env is the NAS's .env with only COMPOSE_FILE and LAN_PARENT_IFACE changed. App
+# config/databases are local on purpose: SQLite on NFS corrupts. Each NAS volume is ONE
+# NFS mount, so Sonarr's hardlinks inside /volume1/media keep working.
+#
+# This file adds only what is PC-specific.
+
+services:
+
+  jellyfin:
+    # NVIDIA GPU for transcoding (needs nvidia-container-toolkit on the host and
+    # `nvidia-ctk runtime configure --runtime=docker`). Then Jellyfin Dashboard >
+    # Playback > Transcoding > Hardware acceleration: NVIDIA NVENC.
+    runtime: nvidia
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=all
+
+  pihole:
+    # Still on the desktop for now; opt in with COMPOSE_PROFILES=pihole.
+    profiles:
+      - pihole

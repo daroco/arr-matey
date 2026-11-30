@@ -284,6 +284,22 @@ file**: `uname` answers it. What changes there, all of it confined to the
 - Seerr's container ignores `PUID` and runs as UID 1000: its config folder needs
   `chown 1000:1000`, everything else `PUID:PGID` (1026:100 on DSM, not 1000:1000).
 
+## Third deployment target: Linux PC with the NAS as storage (`compose.pc.yml`)
+
+Being set up 2026-11-30 because the 4 GB NAS swaps and has no GPU: an Ubuntu Server 26.04 box
+(`dc@192.168.86.49`, i7-6700, 16 GB, RTX 2070 Super, Docker from Docker's apt repo plus
+`nvidia-container-toolkit`) runs every container; the NAS only serves NFS. `compose.pc.yml`
+layers on top of `compose.nas.yml` (`COMPOSE_FILE=compose.yaml:compose.nas.yml:compose.pc.yml`)
+and adds only Jellyfin's NVIDIA runtime and a profile gate on Pi-hole. The PC mirrors the NAS's
+paths -- `/volume1/media` and `/volume2/media2` are NFS mounts, `/volume1/docker/appdata` is a
+local SSD directory (never put app databases on NFS) -- so `.env` differs from the NAS's only in
+`COMPOSE_FILE` and `LAN_PARENT_IFACE`, and Caddy keeps the same macvlan IP (no router or DNS
+change). `scripts/pc-migrate.sh` (`prepare` / `cutover` / `rollback`) does the move; the repo
+lives at `/opt/acquisitions` there, scheduled jobs are `/etc/cron.d/acquisitions`, `docker`
+needs no sudo for `dc`. inotify does not work over NFS, so Jellyfin's realtime monitor is dead
+there by design -- the arr apps' native Jellyfin connection is the only library-update path.
+Only one host may run the stack at a time (same Caddy IP, same databases).
+
 ## Repo-specific skills
 
 `.claude/skills/` has six skills for the recurring tasks this repo's own history keeps
