@@ -14,26 +14,47 @@ IFACE=$(ip -o -4 route show default | awk '{print $5; exit}')
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
 
 mounts() {
-  mkdir -p /volume1/media /volume2/media2 /mnt/nas-docker "$APPDATA"
+  mkdir -p /volume1/media /volume1/roms /volume2/media2 /mnt/nas-docker "$APPDATA"
   grep -q '# acquisitions-nfs' /etc/fstab || cat >> /etc/fstab <<FSTAB
 $NAS:/volume1/media   /volume1/media   nfs  rw,hard,noatime,_netdev,nofail  0 0  # acquisitions-nfs
 $NAS:/volume2/media2  /volume2/media2  nfs  rw,hard,noatime,_netdev,nofail  0 0  # acquisitions-nfs
+$NAS:/volume1/roms    /volume1/roms    nfs  rw,hard,noatime,_netdev,nofail  0 0  # acquisitions-nfs
 $NAS:/volume1/docker  /mnt/nas-docker  nfs  ro,hard,noatime,_netdev,nofail,noauto  0 0  # acquisitions-nfs
 FSTAB
   systemctl daemon-reload
   mountpoint -q /volume1/media  || mount /volume1/media
   mountpoint -q /volume2/media2 || mount /volume2/media2
+  mountpoint -q /volume1/roms   || mount /volume1/roms
   mountpoint -q /mnt/nas-docker || mount /mnt/nas-docker
   # Docker must not start containers before the media is there (they would see empty dirs).
   mkdir -p /etc/systemd/system/docker.service.d
-  printf '[Unit]\nRequiresMountsFor=/volume1/media /volume2/media2\n' > /etc/systemd/system/docker.service.d/nas-mounts.conf
+  printf '[Unit]\nRequiresMountsFor=/volume1/media /volume2/media2 /volume1/roms\n' > /etc/systemd/system/docker.service.d/nas-mounts.conf
   systemctl daemon-reload
 }
 
 sync_data() {  # $1 = extra rsync flag(s)
-  rsync -aH --numeric-ids --delete $1 --exclude 'romm/' --exclude 'pihole/' --exclude '*.log' --exclude '*.log.*' \
+  rsync -aH --numeric-ids --delete $1 --exclude 'pihole/' --exclude '*.log' --exclude '*.log.*' \
     /mnt/nas-docker/appdata/ "$APPDATA"/
   rsync -a --numeric-ids --delete --exclude '__pycache__' /mnt/nas-docker/acquisitions/ "$REPO"/
+}
+
+fix_env() {  # RomM is wanted on this host (profile "romm"); Pi-hole is not, yet.
+  sed -i -e 's#^COMPOSE_FILE=.*#COMPOSE_FILE=compose.yaml:compose.nas.yml:compose.pc.yml#'          -e "s#^LAN_PARENT_IFACE=.*#LAN_PARENT_IFACE=$IFACE#"          -e 's#^COMPOSE_PROFILES=.*#COMPOSE_PROFILES=romm#' "$REPO/.env"
+}
+
+restore_romm_db() {  # romm_db is a named volume on the NAS, so it travels as a dump
+  DUMP=$(ls -t /mnt/nas-docker/romm-db-*.sql 2>/dev/null | head -1)
+  [ -n "$DUMP" ] || { echo "no romm-db-*.sql dump on the NAS docker share; RomM starts empty and rescans"; return 0; }
+  cd "$REPO"
+  docker compose up -d romm-db
+  PW=$(grep -E '^ROMM_DB_ROOT_PASSWORD=' .env | cut -d= -f2- | tr -d '"')
+  for i in $(seq 1 40); do docker exec romm-db mariadb -uroot -p"$PW" -e 'select 1' >/dev/null 2>&1 && break; sleep 3; done
+  N=$(docker exec romm-db mariadb -uroot -p"$PW" -N -e "select count(*) from information_schema.tables where table_schema='romm'")
+  if [ "$N" = 0 ]; then
+    docker exec -i romm-db mariadb -uroot -p"$PW" romm < "$DUMP" && echo "RomM database restored from $DUMP"
+  else
+    echo "RomM database already has $N tables here; not restoring over it"
+  fi
 }
 
 case "${1:-}" in
@@ -44,8 +65,7 @@ prepare)
   touch /volume1/media/downloads/.pc-write-test && rm /volume1/media/downloads/.pc-write-test && echo "write OK"
   echo "pre-copying app data while the NAS stack is still running (cutover re-syncs the changes)..."
   sync_data "" || true
-  sed -i -e 's#^COMPOSE_FILE=.*#COMPOSE_FILE=compose.yaml:compose.nas.yml:compose.pc.yml#' \
-         -e "s#^LAN_PARENT_IFACE=.*#LAN_PARENT_IFACE=$IFACE#" "$REPO/.env"
+  fix_env
   cd "$REPO" && (docker compose pull -q --ignore-buildable || true) && docker compose build -q
   echo "PREPARED. app data: $(du -sh $APPDATA | cut -f1). Next: stop the stack on the NAS, then: sudo bash $REPO/scripts/pc-migrate.sh cutover"
   ;;
@@ -55,8 +75,7 @@ cutover)
     echo "Jellyfin still answers on the NAS. Run there first:  cd /volume1/docker/acquisitions && sudo docker compose down"; exit 1; fi
   echo "final sync of app data (NAS stack is down, databases are quiet)..."
   sync_data ""
-  sed -i -e 's#^COMPOSE_FILE=.*#COMPOSE_FILE=compose.yaml:compose.nas.yml:compose.pc.yml#' \
-         -e "s#^LAN_PARENT_IFACE=.*#LAN_PARENT_IFACE=$IFACE#" "$REPO/.env"
+  fix_env
   # NVENC on, with tone mapping; software stays the fallback inside Jellyfin itself.
   ENC="$APPDATA/jellyfin/encoding.xml"
   if [ -f "$ENC" ]; then
@@ -64,6 +83,7 @@ cutover)
            -e 's#<EnableTonemapping>false<#<EnableTonemapping>true<#' "$ENC"
     grep -q '<string>hevc</string>' "$ENC" || sed -i 's#<HardwareDecodingCodecs>#<HardwareDecodingCodecs>\n    <string>hevc</string>\n    <string>mpeg2video</string>\n    <string>vp9</string>#' "$ENC"
   fi
+  restore_romm_db
   cd "$REPO" && docker compose up -d --build
   cat > /etc/cron.d/acquisitions <<'CRON'
 # Scheduled jobs that DSM Task Scheduler ran on the NAS.
