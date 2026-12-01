@@ -146,8 +146,17 @@ async def run_sweep(snap, cfg, db, *, notify=False, jobs=None):
 AUTO_EXTRACT_RULE = "unextracted_archive"
 AUTO_EXTRACT_ACTION = "local_extract_archive"
 AUTO_EXTRACT_USER = "auto"
-# One at a time: each is a multi-GB 7-Zip run against the same disks.
-_extract_lock = asyncio.Lock()
+# One at a time: each is a multi-GB 7-Zip run against the same disks. Created on first
+# use, not at import: on Python 3.9 an asyncio.Lock binds to whatever event loop is
+# current when it is constructed, which at import time is not uvicorn's.
+_extract_lock = None
+
+
+def _get_extract_lock():
+    global _extract_lock
+    if _extract_lock is None:
+        _extract_lock = asyncio.Lock()
+    return _extract_lock
 _extract_tasks = set()   # strong refs, or the event loop may GC a running task
 
 
@@ -191,7 +200,7 @@ def _should_auto_extract(cfg, jobs, d):
 
 
 async def _auto_extract(cfg, db, jobs, params, title, request_id):
-    async with _extract_lock:
+    async with _get_extract_lock():
         log.info(f"auto-extract: starting {params['torrent_name']} ({title})")
         row = await jobs.run_job(AUTO_EXTRACT_ACTION, params, AUTO_EXTRACT_USER)
     ok = row["status"] == "ok"
