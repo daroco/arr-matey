@@ -1628,6 +1628,37 @@ on the NAS before `down` (`mariadb-dump` into `/volume1/docker/romm-db-<date>.sq
 
 ---
 
+### `matey`: a terminal dashboard for the box itself
+
+`scripts/matey.py` is a live, read-only status board for the Linux host, for the monitor
+plugged into it or an SSH session. It is separate from the trace dashboard: that one
+follows a *request* through the pipeline, this one shows the *machine*.
+
+```bash
+sudo apt install python3-rich python3-psutil
+printf '#!/bin/sh\nexec python3 /opt/acquisitions/scripts/matey.py "$@"\n' | sudo tee /usr/local/bin/matey
+sudo chmod +x /usr/local/bin/matey
+
+matey            # live; q or Ctrl+C to leave
+matey --once     # one frame, then exit:  ssh <host> matey --once
+```
+
+What's on it: who is watching what on Jellyfin and whether each stream is direct play, a
+remux or a transcode (and on the GPU or the CPU, and why); per-core CPU, memory and swap;
+GPU load, encode/decode, VRAM, temperature and power; network throughput with ping to the
+router, the NAS and the internet; free space on every volume, flagged loudly if an NFS
+mount is missing or not answering; every container's state with CPU and memory; the
+Sonarr/Radarr queues; and whether the public hostnames answer **from the internet side**
+(through a Cloudflare edge address, the same test as "The pinned Caddy MAC" above). The
+face in the header reports the overall mood, and names the first problem when there is one.
+
+It runs on the host, not in a container, because it reads the host (psutil, `nvidia-smi`,
+`docker ps`). It needs nothing configured beyond the repo's `.env`. On the bare Linux
+console, which has no emoji or box-drawing glyphs to speak of, it switches to an ASCII
+look by itself (`--plain` forces it).
+
+---
+
 ## Updating a container in place (e.g. Pi-hole)
 
 Config lives in mounted volumes, not the image, so updates are non-destructive:

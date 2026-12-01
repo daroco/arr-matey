@@ -635,7 +635,7 @@ def render_disks(st, cfg):
         q.append("\n")
         for name, val in st.queues.items():
             q.append(f"{name}  ", style=f"bold {LAV}")
-            q.append("not answering\n" if val is None else f"{val[0]} downloading, {val[1]:,} wanted\n",
+            q.append("not answering\n" if val is None else f"{val[0]:,} in queue, {val[1]:,} wanted\n",
                      style=ROSE if val is None else "white")
     return panel(Group(t, q), "storage + queues", LEMON, cfg)
 
@@ -665,12 +665,15 @@ def render_containers(st, cfg):
 def render(st, cfg, size):
     width, height = size
     issues = problems(st, cfg)
+    # Now-playing takes what its streams need (5 lines each) and no more, so an idle
+    # evening doesn't spend a third of the screen on an empty box.
+    playing = max(7, min(height - 18, 5 * len(st.sessions or []) + 2))
     root = Layout()
     root.split_column(Layout(render_header(st, cfg, issues), name="head", size=4), Layout(name="body"))
     if width >= 120:
         root["body"].split_row(Layout(name="a", ratio=5), Layout(name="b", ratio=4), Layout(name="c", ratio=4))
-        root["a"].split_column(Layout(render_now_playing(st, cfg), ratio=3), Layout(render_net(st, cfg), ratio=2))
-        root["b"].split_column(Layout(render_cpu(st, cfg), ratio=1), Layout(render_mem_gpu(st, cfg), ratio=1))
+        root["a"].split_column(Layout(render_now_playing(st, cfg), size=playing), Layout(render_net(st, cfg)))
+        root["b"].split_column(Layout(render_cpu(st, cfg), size=len(st.cpu) + 5), Layout(render_mem_gpu(st, cfg)))
         root["c"].split_column(Layout(render_containers(st, cfg), ratio=3), Layout(render_disks(st, cfg), ratio=2),
                                Layout(render_library(st, cfg), ratio=2))
     else:
