@@ -20,6 +20,17 @@
 
 services:
 
+  caddy:
+    # Pin the macvlan MAC. Google Wifi binds a port forward to a device (MAC), not an
+    # IP, and Docker 28+ gives a recreated container a random MAC -- which silently
+    # orphans the 443 forward (Cloudflare 522 on every public hostname, LAN fine).
+    # This is the address Docker 24 on the NAS derived from 192.168.86.10, so the
+    # router still sees "the same device" it has always forwarded to.
+    networks:
+      lan:
+        ipv4_address: ${CADDY_LAN_IP}
+        mac_address: ${CADDY_LAN_MAC:-02:42:c0:a8:56:0a}
+
   jellyfin:
     # NVIDIA GPU for transcoding (needs nvidia-container-toolkit on the host and
     # `nvidia-ctk runtime configure --runtime=docker`). Then Jellyfin Dashboard >
