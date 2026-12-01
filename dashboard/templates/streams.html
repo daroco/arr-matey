@@ -3,7 +3,14 @@
 {% block content %}
   <p><a href="/">&larr; all requests</a></p>
   <h2>Now playing</h2>
-  <div hx-get="/partials/streams" hx-trigger="every 10s" hx-swap="innerHTML">
+  <script>
+    // The 10 s refresh replaces the whole list; hold it while a message is being typed.
+    function streamsBusy() {
+      return Array.prototype.some.call(document.querySelectorAll('#streams input[type=text]'),
+        function (i) { return i.value || i === document.activeElement; });
+    }
+  </script>
+  <div id="streams" hx-get="/partials/streams" hx-trigger="every 10s [!streamsBusy()]" hx-swap="innerHTML">
     {% include "partials/_streams.html" %}
   </div>
 {% endblock %}

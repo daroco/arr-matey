@@ -1,6 +1,6 @@
 """
-Jellyfin client -- login, plus one read (now_playing, for the admin-only /streams
-page). Login exists so the dashboard's own login form can validate credentials the same
+Jellyfin client -- login, plus the admin-only /streams page's needs (now_playing and the
+remote-control calls at the bottom). Login exists so the dashboard's own login form can validate credentials the same
 way Seerr does (see Seerr's auth.js: it forwards the submitted username/password
 straight to this exact endpoint and trusts Jellyfin's answer -- credential delegation,
 not real SSO). Endpoint shape confirmed live during Phase 0: POST /Users/AuthenticateByName
@@ -79,6 +79,11 @@ def _stream(s):
         method, detail, reasons = "direct", "", ""
     total, pos = item.get("RunTimeTicks") or 0, ps.get("PositionTicks") or 0
     return {
+        "id": s.get("Id", ""),
+        # Not every client can be driven: a DLNA renderer or an old app may not accept
+        # remote control at all, and showing a message is its own capability.
+        "remote": bool(s.get("SupportsRemoteControl")),
+        "can_message": "DisplayMessage" in (s.get("SupportedCommands") or []),
         "title": title, "sub": sub,
         "user": s.get("UserName", "?"),
         "device": s.get("DeviceName") or s.get("Client", "?"),
@@ -102,3 +107,29 @@ def now_playing(base_url, api_key):
     )
     r.raise_for_status()
     return [_stream(s) for s in r.json() if s.get("NowPlayingItem")]
+
+
+PLAYSTATE_COMMANDS = ("Pause", "Unpause", "Stop")
+SESSION_ID_RE = re.compile(r"^[0-9a-fA-F]{16,64}$")
+
+
+def _post(base_url, api_key, path, **kwargs):
+    r = requests.post(f"{base_url}{path}", headers={"Authorization": f'MediaBrowser Token="{api_key}"'},
+                      timeout=8, **kwargs)
+    r.raise_for_status()
+
+
+def playstate(base_url, api_key, session_id, command):
+    """Pause / Unpause / Stop someone's playback -- the same call Jellyfin's own
+    dashboard makes. Both arguments are validated here because they go into the URL."""
+    if command not in PLAYSTATE_COMMANDS or not SESSION_ID_RE.match(session_id):
+        raise ValueError("bad session id or command")
+    _post(base_url, api_key, f"/Sessions/{session_id}/Playing/{command}")
+
+
+def send_message(base_url, api_key, session_id, text, header="Message from the server", timeout_ms=10000):
+    """Pop a message on that client's screen (Jellyfin's "send message to device")."""
+    if not SESSION_ID_RE.match(session_id):
+        raise ValueError("bad session id")
+    _post(base_url, api_key, f"/Sessions/{session_id}/Message",
+          json={"Header": header, "Text": text, "TimeoutMs": timeout_ms})

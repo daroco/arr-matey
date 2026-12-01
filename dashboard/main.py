@@ -5,6 +5,7 @@ starts uvicorn -- kept separate so tests (or a future CLI) can import create_app
 without also binding a port.
 """
 
+import asyncio
 import json
 import logging
 import secrets
@@ -204,7 +205,12 @@ def create_app():
     # polling Jellyfin for it while the page is closed.
     # -----------------------------------------------------------------
 
-    async def _streams_ctx():
+    async def _streams_ctx(notice=None, notice_ok=True):
+        ctx = await _streams_fetch()
+        ctx.update({"notice": notice, "notice_ok": notice_ok})
+        return ctx
+
+    async def _streams_fetch():
         if not cfg.jellyfin_api_key:
             return {"streams": [], "error": "JELLYFIN_API_KEY is not set in .env."}
         try:
@@ -222,6 +228,37 @@ def create_app():
     @app.get("/partials/streams", response_class=HTMLResponse)
     async def partial_streams(request: Request, session=Depends(require_admin)):
         return tpl("partials/_streams.html", request, **(await _streams_ctx()))
+
+    # Remote control, same admin gate. These act on someone else's screen, so every
+    # one is logged with who did it. The session id and command are validated in the
+    # client (they end up in a URL).
+
+    async def _stream_act(request, who, what, fn, *args):
+        try:
+            await run_in_threadpool(fn, cfg.jellyfin_base, cfg.jellyfin_api_key, *args)
+            log.info(f"streams: {who} -> {what}")
+            notice, ok = f"Sent: {what}.", True
+            await asyncio.sleep(1)   # let Jellyfin hear back from the client before re-reading
+        except ValueError:
+            raise HTTPException(status_code=400)
+        except Exception as e:
+            log.warning(f"streams: {who} -> {what} failed: {e}")
+            notice, ok = f"Could not send {what} ({type(e).__name__}). The device may not accept remote control.", False
+        return tpl("partials/_streams.html", request, **(await _streams_ctx(notice, ok)))
+
+    @app.post("/streams/{session_id}/playstate/{command}", response_class=HTMLResponse)
+    async def stream_playstate(request: Request, session_id: str, command: str, session=Depends(require_admin)):
+        return await _stream_act(request, session["username"], command.lower(),
+                                 jellyfin_client.playstate, session_id, command)
+
+    @app.post("/streams/{session_id}/message", response_class=HTMLResponse)
+    async def stream_message(request: Request, session_id: str, text: str = Form(...),
+                             session=Depends(require_admin)):
+        text = text.strip()[:300]
+        if not text:
+            raise HTTPException(status_code=400)
+        return await _stream_act(request, session["username"], "message", jellyfin_client.send_message,
+                                 session_id, text)
 
     # -----------------------------------------------------------------
     # Single request trace

@@ -1,3 +1,6 @@
+{% if notice %}
+  <div class="diagnosis {{ 'ok' if notice_ok else 'error' }}"><div class="headline">{{ notice }}</div></div>
+{% endif %}
 {% if error %}
   <div class="diagnosis error"><div class="headline">{{ error }}</div></div>
 {% elif not streams %}
@@ -23,5 +26,21 @@
     </div>
     <div class="stream-bar"><div style="width: {{ s.pct }}%"></div></div>
     <div class="stream-line muted">{{ s.pos }} / {{ s.total }}{% if s.paused %} &middot; paused{% endif %}</div>
+    {% if s.id and (s.remote or s.can_message) %}
+    <div class="stream-controls">
+      {% if s.remote %}
+        <button class="secondary" hx-post="/streams/{{ s.id }}/playstate/{{ 'Unpause' if s.paused else 'Pause' }}"
+                hx-target="#streams" hx-swap="innerHTML">{{ 'Resume' if s.paused else 'Pause' }}</button>
+        <button class="danger" hx-post="/streams/{{ s.id }}/playstate/Stop" hx-target="#streams" hx-swap="innerHTML"
+                hx-confirm="Stop {{ s.user }}'s playback of {{ s.title }}?">Stop</button>
+      {% endif %}
+      {% if s.can_message %}
+        <form hx-post="/streams/{{ s.id }}/message" hx-target="#streams" hx-swap="innerHTML">
+          <input type="text" name="text" maxlength="300" placeholder="Message to {{ s.user }}'s screen" required>
+          <button class="secondary" type="submit">Send</button>
+        </form>
+      {% endif %}
+    </div>
+    {% endif %}
   </div>
 {% endfor %}
