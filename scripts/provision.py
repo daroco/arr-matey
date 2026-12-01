@@ -382,27 +382,29 @@ def configure_safety_custom_format(app, label):
     score_custom_formats(app, label, {cf_id: (SAFETY_CF_NAME, SAFETY_CF_SCORE)})
 
 
-# Direct-play steering. Every client in this house (Roku, the Jellyfin Android app,
-# TVs, browsers) direct-plays 8-bit H.264; browsers can't do HEVC/x265 at all, Roku
-# can't do AV1, and 10-bit/HDR/Dolby Vision forces a tone-mapping transcode on
-# anything that isn't an HDR TV. The NAS has no GPU, so every forced transcode is a
-# software encode that pegs the CPU (README section 11). These formats make
-# Sonarr/Radarr grab the H.264 release first and never "upgrade" into an HEVC one:
-#   - the three "avoid" formats score below minFormatScore (0), so a release carrying
-#     any of them is rejected outright rather than merely ranked lower;
-#   - "H.264" scores +50 and cutoffFormatScore is set to 50 with upgradeAllowed on, so
-#     an existing x265 file counts as "cutoff unmet" and gets replaced by an H.264
-#     release as one turns up (Wanted > Cutoff Unmet is the redownload queue).
-# The quality cutoffs on the existing profiles are deliberately left alone, so
-# enabling upgrades here does NOT start chasing higher resolutions -- only the
-# custom-format score can trigger an upgrade.
+# Playback custom formats. Sized for a server WITH a hardware transcoder (the Linux PC
+# target's NVIDIA card decodes HEVC, 10-bit and HDR and tone-maps on the GPU), so those
+# are allowed and simply rank below H.264:
+#   - "H.264" scores +50: when both exist, the release every client direct-plays wins.
+#   - HEVC/x265 and 10-bit/HDR/DV score 0: neutral. They are grabbed when they are what
+#     is available, and a transcode of one is cheap on the GPU. The formats keep their
+#     original "Avoid - ..." names because Sonarr/Radarr key scores on the format, and
+#     renaming would orphan the existing ones.
+#   - AV1 scores -1000, below minFormatScore (0), so it is rejected outright: no card
+#     before the RTX 30 series decodes it, which puts every AV1 transcode on the CPU.
+#   - cutoffFormatScore is 0, so an existing HEVC file is NOT "cutoff unmet" and nothing
+#     is re-downloaded just to change codec.
+# On a host with no GPU (the Synology NAS target) the old stricter policy is the right
+# one -- set the two neutral scores back to -1000 and PLAYBACK_CUTOFF_SCORE to 50, and
+# HEVC/10-bit releases are rejected and existing ones replaced by H.264 over time.
+# The quality cutoffs on the existing profiles are deliberately left alone.
 PLAYBACK_CF = {
-    "Avoid - HEVC/x265": (r"(?i)\b(x265|h\.?265|hevc)\b", -1000),
-    "Avoid - 10-bit/HDR/DV": (r"(?i)\b(10.?bit|hi10p?|hdr10?\+?|dolby.?vision|dv)\b", -1000),
+    "Avoid - HEVC/x265": (r"(?i)\b(x265|h\.?265|hevc)\b", 0),
+    "Avoid - 10-bit/HDR/DV": (r"(?i)\b(10.?bit|hi10p?|hdr10?\+?|dolby.?vision|dv)\b", 0),
     "Avoid - AV1": (r"(?i)\bav1\b", -1000),
     "Prefer - H.264": (r"(?i)\b(x264|h\.?264|avc)\b", 50),
 }
-PLAYBACK_CUTOFF_SCORE = 50
+PLAYBACK_CUTOFF_SCORE = 0
 
 
 def configure_playback_custom_formats(app, label):
@@ -765,7 +767,7 @@ def main():
     configure_safety_custom_format(sonarr, "Sonarr")
     configure_safety_custom_format(radarr, "Radarr")
 
-    log.info("=== Playback: prefer 8-bit H.264, reject HEVC/10-bit/HDR/AV1 ===")
+    log.info("=== Playback: prefer H.264, allow HEVC/10-bit/HDR, reject AV1 ===")
     configure_playback_custom_formats(sonarr, "Sonarr")
     configure_playback_custom_formats(radarr, "Radarr")
 

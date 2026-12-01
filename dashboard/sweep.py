@@ -26,7 +26,7 @@ CONCURRENCY = 8
 SEVERITY_RANK = {"ok": 0, "info": 1, "warning": 2, "error": 3}
 
 
-async def run_sweep(snap, cfg, db, *, notify=False):
+async def run_sweep(snap, cfg, db, *, notify=False, jobs=None):
     """Evaluates every matched request's real diagnoses concurrently (bounded).
     Returns the set of request ids with at least one open (non-OK) diagnosis --
     what the "stalled only" filter renders.
@@ -56,7 +56,11 @@ async def run_sweep(snap, cfg, db, *, notify=False):
     second case produced the same "No seeders: Arrested Development" push 23 times in
     two days on the NAS while Sonarr was struggling. So: if any source failed in this
     poll, or any request failed to trace, nothing is cleared this sweep -- open
-    diagnoses simply wait for a clean sweep to confirm or clear them."""
+    diagnoses simply wait for a clean sweep to confirm or clear them.
+
+    jobs (the JobRunner, background sweep only): lets the sweep FIX what it can instead
+    of only reporting it -- see the automatic extraction section below. A diagnosis
+    handed to an automatic fix is still recorded, but does not push."""
     candidate_ids = correlate.matched_request_ids(snap)
     is_seedbox = cfg.download_mode != "local"
     wrapper_summary, _ = local_fs.tail_wrapper_log(cfg.rclone_wrapper_log) if is_seedbox else (None, [])
@@ -71,6 +75,7 @@ async def run_sweep(snap, cfg, db, *, notify=False):
     # headline -> {"severity": str, "titles": [(title, request_id), ...]}, flushed to
     # one push (and one in-app notification row) per headline/category.
     pending = defaultdict(lambda: {"severity": "info", "titles": []})
+    auto_started = set()   # one automatic fix per archive per sweep
 
     async def handle_diagnosis(scope_type, scope_key, d, title, request_id):
         touched_keys.add((scope_type, scope_key, d.rule_id))
@@ -81,6 +86,14 @@ async def run_sweep(snap, cfg, db, *, notify=False):
             with write_lock:
                 return state_mod.upsert_diagnosis(db, scope_type, scope_key, d.rule_id, d.severity.value, detail_json)
         _id, _first_seen, is_new = await asyncio.to_thread(upsert)
+        auto_params, auto_handled = _should_auto_extract(cfg, jobs, d)
+        if auto_params is not None:
+            key = json.dumps(auto_params, sort_keys=True)
+            if key not in auto_started:
+                auto_started.add(key)
+                _start_auto_extract(cfg, db, jobs, auto_params, title, request_id)
+        if auto_handled:
+            return
         if is_new and d.severity.value != "ok":
             group = pending[d.headline]
             if SEVERITY_RANK[d.severity.value] > SEVERITY_RANK[group["severity"]]:
@@ -122,6 +135,100 @@ async def run_sweep(snap, cfg, db, *, notify=False):
             await asyncio.to_thread(_clear_untouched, db, touched_keys)
 
     return stalled_ids
+
+
+# --- automatic extraction -------------------------------------------------------------
+# rules.py's unextracted_archive diagnosis used to mean "push a notification, wait for a
+# person to click Extract". The click added nothing: the action is the same every time
+# and safe to repeat. So the background sweep now runs it itself, and only speaks up
+# when it could not -- including when extract_actions' safety check refuses an archive
+# that holds an executable.
+AUTO_EXTRACT_RULE = "unextracted_archive"
+AUTO_EXTRACT_ACTION = "local_extract_archive"
+AUTO_EXTRACT_USER = "auto"
+# One at a time: each is a multi-GB 7-Zip run against the same disks.
+_extract_lock = asyncio.Lock()
+_extract_tasks = set()   # strong refs, or the event loop may GC a running task
+
+
+# A failed unpack is retried on later sweeps, up to this many failures in total. The
+# common cause is timing, not a bad archive: the torrent is complete on the seedbox but
+# rclone has only brought down some of the .r00/.r01 volumes so far, and the next sweep
+# finds the rest. A safety-check refusal is never retried.
+AUTO_EXTRACT_MAX_FAILURES = 3
+BLOCKED_PREFIX = "Not extracted:"   # extract_actions' safety-check message
+
+
+def _failures(runs):
+    return sum(1 for r in runs if r["status"] == "failed")
+
+
+def _gave_up(runs):
+    """True once automatic attempts on this archive should stop for good."""
+    return (any((r["error_text"] or "").startswith(BLOCKED_PREFIX) for r in runs)
+            or _failures(runs) >= AUTO_EXTRACT_MAX_FAILURES)
+
+
+def _should_auto_extract(cfg, jobs, d):
+    """(params, handled): params is the action to run automatically now, or None.
+    handled says the sweep owns this diagnosis and it must not push on its own --
+    true while an attempt is running or more retries are still coming.
+
+    Stops for good after a success (if the rule still fires then, something else is
+    wrong and the normal diagnosis should speak), after a safety-check refusal, and
+    after AUTO_EXTRACT_MAX_FAILURES failed attempts, so nothing loops here forever."""
+    if jobs is None or not cfg.auto_extract or d.rule_id != AUTO_EXTRACT_RULE:
+        return None, False
+    params = next((p for a, p in d.suggested_actions if a == AUTO_EXTRACT_ACTION), None)
+    if params is None:
+        return None, False
+    runs = jobs.runs(AUTO_EXTRACT_ACTION, params)
+    if any(r["status"] in ("pending", "running") for r in runs):
+        return None, True
+    if any(r["status"] == "ok" for r in runs) or _gave_up(runs):
+        return None, False
+    return params, True
+
+
+async def _auto_extract(cfg, db, jobs, params, title, request_id):
+    async with _extract_lock:
+        log.info(f"auto-extract: starting {params['torrent_name']} ({title})")
+        row = await jobs.run_job(AUTO_EXTRACT_ACTION, params, AUTO_EXTRACT_USER)
+    ok = row["status"] == "ok"
+    outcome = (row["result_text"] if ok else row["error_text"]) or row["status"]
+    log.info(f"auto-extract: {params['torrent_name']} -> {row['status']}: {outcome.splitlines()[0]}")
+    if not ok and not _gave_up(jobs.runs(AUTO_EXTRACT_ACTION, params)):
+        return   # a later sweep tries again; nothing to tell anyone yet
+    blocked = (row["error_text"] or "").startswith(BLOCKED_PREFIX)
+    if ok:
+        headline = "Extracted automatically"
+    else:
+        headline = "Archive blocked, not extracted" if blocked else "Automatic extraction failed"
+    message = f"{title}: {outcome.splitlines()[0]}"
+    if not ok:
+        # Success is silent on the phone (that is the point); a refusal or a final
+        # failure is the one case that still needs a person.
+        await asyncio.to_thread(
+            notify_ntfy, cfg.ntfy_server, cfg.ntfy_topic, f"Dashboard: {headline}"[:200],
+            message[:1000], cfg.ntfy_token,
+        )
+    await asyncio.to_thread(
+        lambda: state_mod.insert_notification(
+            db, title=title, request_id=request_id, severity="info" if ok else "error",
+            headline=headline, message=message,
+        )
+    )
+
+
+def _start_auto_extract(cfg, db, jobs, params, title, request_id):
+    task = asyncio.create_task(_auto_extract(cfg, db, jobs, params, title, request_id))
+    _extract_tasks.add(task)
+
+    def done(t):
+        _extract_tasks.discard(t)
+        if not t.cancelled() and t.exception():
+            log.error("auto-extract task crashed", exc_info=t.exception())
+    task.add_done_callback(done)
 
 
 def _flush_pending(cfg, db, pending):

@@ -12,6 +12,12 @@ alternative; see README's Local mode section. Only one mode is active in a given
 deployment. **Diagram 8** (the dashboard) is mode-aware and shown for `seedbox` mode,
 noting where `local` mode collapses two stages into one.
 
+**The diagrams are host-agnostic.** The same flows hold on all three deployment targets
+(Windows + Docker Desktop, a Synology NAS via `compose.nas.yml`, and a Linux PC that
+mounts the NAS over NFS via `compose.pc.yml`); what changes between them is where Caddy
+gets its address and where the dashboard and scripts run, covered in README's NAS and
+Linux PC sections.
+
 **Color key, used consistently below:** 🟧 private tracker path (qBittorrent, Hit & Run
 compliance) · 🟦 public tracker path (Transmission, peer discovery on).
 

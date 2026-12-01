@@ -62,6 +62,7 @@ def create_app():
     auth = AuthState(db, cfg, _get_or_create_secret(cfg))
     poller = Poller(db, cfg)
     jobs = JobRunner(db, cfg)
+    poller.jobs = jobs   # the notification sweep starts automatic fix actions through it
 
     @asynccontextmanager
     async def lifespan(app):

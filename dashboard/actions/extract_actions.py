@@ -42,12 +42,81 @@ def _staging_root(cfg, client):
     return cfg.staging_root_qbt if client == "qbittorrent" else cfg.staging_root_transmission
 
 
+# Never unpack an archive that carries anything runnable. A video release has no
+# business shipping an executable, script, installer or shortcut next to the video, and
+# "the fake release whose RAR holds a .exe" is the classic way malware rides a torrent.
+# The *arr side already rejects such releases by TITLE (provision.py's "Reject -
+# Executable or Script" custom format); this is the same idea applied to what is
+# actually inside the archive, which a title check cannot see. Checked from 7-Zip's
+# listing, before a single byte is extracted. Extensions only -- this is a tripwire for
+# the obvious case, not a virus scanner.
+BLOCKED_EXTS = {
+    ".exe", ".scr", ".com", ".pif", ".msi", ".msp", ".bat", ".cmd", ".ps1", ".vbs", ".vbe",
+    ".js", ".jse", ".wsf", ".wsh", ".hta", ".jar", ".lnk", ".dll", ".sys", ".cpl", ".reg",
+    ".sh", ".apk", ".app", ".dmg", ".iso", ".img",
+}
+SEVENZIP_LIST_TIMEOUT_SECONDS = 300
+
+
+def inspect_archive(rar):
+    """Lists an archive without extracting it. Returns (reason, files): reason is None
+    when it is safe to extract, otherwise a one-line explanation of why it is not.
+
+    Blocks on: any entry with a BLOCKED_EXTS extension, any encrypted entry (nothing
+    here knows a password, and 7-Zip would otherwise sit at a prompt), an archive 7-Zip
+    cannot list at all, and an archive with no video file in it -- there is nothing for
+    Sonarr/Radarr to import from that, so extracting it only makes a mess."""
+    try:
+        proc = subprocess.run(
+            [SEVENZIP, "l", "-slt", "-ba", str(rar)], capture_output=True, text=True,
+            timeout=SEVENZIP_LIST_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL,
+        )
+    except subprocess.TimeoutExpired:
+        return "7-Zip timed out listing the archive", []
+    if proc.returncode != 0:
+        if "password" in (proc.stdout + proc.stderr).lower():
+            return "it is password-protected", []
+        return "7-Zip could not read it (exit code %d)" % proc.returncode, []
+    files, encrypted = [], False
+    for block in proc.stdout.replace("\r\n", "\n").split("\n\n"):
+        fields = dict(line.split(" = ", 1) for line in block.splitlines() if " = " in line)
+        if "Path" not in fields or fields.get("Attributes", "").startswith("D"):
+            continue
+        files.append(fields["Path"])
+        encrypted = encrypted or fields.get("Encrypted", "-").strip() == "+"
+    if encrypted:
+        return "it is password-protected", files
+    blocked = [f for f in files if Path(f).suffix.lower() in BLOCKED_EXTS]
+    if blocked:
+        shown = ", ".join(blocked[:3]) + (" (+%d more)" % (len(blocked) - 3) if len(blocked) > 3 else "")
+        return "it contains executable or script files: " + shown, files
+    if not any(Path(f).suffix.lower() in local_fs.VIDEO_EXTS for f in files):
+        return "it contains no video file", files
+    return None, files
+
+
+def unsafe_archives(rars):
+    """[(rar, reason)] for every archive in rars that must not be extracted."""
+    out = []
+    for rar in rars:
+        reason, _files = inspect_archive(rar)
+        if reason:
+            out.append((rar, reason))
+    return out
+
+
 def preview_extract_archive(cfg, snap, params):
     staging_root = _staging_root(cfg, params["client"])
     rars = local_fs.find_unextracted_rars(params["torrent_name"], staging_root)
     if not rars:
         return PreviewResult(summary="No unextracted archives found -- may have already been handled.",
                               blocked_reason="nothing to extract")
+    unsafe = unsafe_archives(rars)
+    if unsafe:
+        return PreviewResult(
+            summary="Not extracting: " + "; ".join(f"{r.name}: {why}" for r, why in unsafe),
+            blocked_reason="archive failed the safety check",
+        )
     total_compressed = sum(r.stat().st_size for r in rars if r.exists())
     return PreviewResult(
         summary=f"Will extract {len(rars)} archive(s) with 7-Zip, then trigger a Sonarr/Radarr "
@@ -81,6 +150,15 @@ def execute_extract_archive(cfg, params):
     if not rars:
         return ActionResult(ok=False, message="No unextracted archives found -- state changed since preview.")
 
+    # All-or-nothing: one bad archive in a pack means the whole release is suspect, so
+    # nothing from it gets unpacked.
+    unsafe = unsafe_archives(rars)
+    if unsafe:
+        return ActionResult(
+            ok=False, message=f"Not extracted: {unsafe[0][0].name}: {unsafe[0][1]}.",
+            detail="\n".join(f"{r.name}: BLOCKED -- {why}" for r, why in unsafe),
+        )
+
     results = []
     failed = []
     for rar in rars:
@@ -91,6 +169,7 @@ def execute_extract_archive(cfg, params):
             proc = subprocess.run(
                 [SEVENZIP, "x", str(rar), f"-o{tmp_dir}", "-y"],
                 capture_output=True, text=True, timeout=SEVENZIP_TIMEOUT_SECONDS,
+                stdin=subprocess.DEVNULL,   # a password prompt fails instead of hanging
             )
             ok = "Everything is Ok" in proc.stdout
         except subprocess.TimeoutExpired:

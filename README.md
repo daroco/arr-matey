@@ -203,18 +203,23 @@ Local mode section (after section 9) for `local` mode.
 
 | Custom format | Score | Why |
 |---|---|---|
-| Avoid - HEVC/x265 | -1000 | browsers can't play it; forces a software transcode |
-| Avoid - 10-bit/HDR/DV | -1000 | tone-mapping transcode on anything that isn't an HDR TV |
-| Avoid - AV1 | -1000 | Roku and most TVs can't decode it |
-| Prefer - H.264 | +50 | what every client in the house direct-plays |
+| Prefer - H.264 | +50 | what every client in the house direct-plays, so it wins when both exist |
+| Avoid - HEVC/x265 | 0 | allowed: the GPU transcodes it for clients that can't play it |
+| Avoid - 10-bit/HDR/DV | 0 | allowed: tone-mapping runs on the GPU |
+| Avoid - AV1 | -1000 | no card before the RTX 30 series decodes it, so every transcode lands on the CPU |
 
-With `minFormatScore` at 0 the three "avoid" formats reject a release outright rather than
-just ranking it lower, and with `upgradeAllowed` on and `cutoffFormatScore` at 50 an
-existing HEVC file counts as *cutoff unmet*, so Sonarr/Radarr replace it with an H.264
-release when one appears (Wanted → Cutoff Unmet is the live redownload list). The quality
-cutoffs on the profiles are untouched, so this never starts chasing higher resolutions.
-Only the custom-format score drives an upgrade. The NAS has no GPU (section 11), which is
-why a forced transcode matters there: one 1080p software encode pegs all four cores.
+With `minFormatScore` at 0, AV1 is rejected outright rather than ranked lower. HEVC and
+10-bit/HDR are neutral: grabbed when that's what exists, never preferred over H.264. With
+`cutoffFormatScore` at 0 an existing HEVC file is *not* cutoff-unmet, so nothing is
+re-downloaded just to change codec. The quality cutoffs on the profiles are untouched by
+`provision.py`.
+
+These scores assume a hardware transcoder (the Linux PC target). **On a host with no GPU**
+(the NAS, where one 1080p software encode pegs all four cores) use the stricter policy
+instead: set the HEVC and 10-bit scores to `-1000` and `PLAYBACK_CUTOFF_SCORE` to `50` in
+`provision.py`, which rejects those releases and replaces existing ones with H.264 over
+time (Wanted → Cutoff Unmet is the live redownload list). The two formats keep their
+"Avoid" names either way, because renaming would orphan the ones already scored.
 
 **Operational note:** adding a custom format makes Sonarr rescore every episode file inside
 one SQLite transaction. On a 6,000-file library over SMR that held the database locked for
@@ -510,6 +515,11 @@ Desktop's networking turns out to mangle source IPs — check `docker logs caddy
 real client IP on an external request before relying on either) is a planned fast-follow,
 not yet implemented.
 
+When a backend is down or restarting, the public hostnames don't show Caddy's bare
+`502`: the `(brb)` snippet in the `Caddyfile` catches `502`/`503`/`504` on those five
+blocks and serves a small "be right back" page (status `503`, `Retry-After: 60`, and a
+20-second auto-refresh, so a viewer's tab recovers on its own once the app is back).
+
 ---
 
 ## 7. Start on machine boot
@@ -643,7 +653,10 @@ doesn't care whether the request is for `/qbittorrent/...` or Transmission's `/r
 6. **Seeding policy, per client — this is the actual point of running two clients**:
    - qBittorrent (private tracker): ratio `PRIVATE_TRACKER_SEED_RATIO` **or**
      `PRIVATE_TRACKER_SEED_TIME_MINUTES`, whichever's sooner — check the tracker's
-     *actual* rule rather than assume the round-number defaults (`1` / `14400` minutes).
+     *actual* rule rather than assume the defaults (`1` / `20160` minutes). Leave
+     headroom over the tracker's minimum: a seed time set to *exactly* the minimum
+     (`14400` for a 240-hour rule) comes up short, because the tracker credits less
+     seeding time than the client counts, and every such torrent is flagged Hit & Run.
      `POST /qbittorrent/api/v2/app/setPreferences`: `max_ratio_enabled=true`,
      `max_ratio=<PRIVATE_TRACKER_SEED_RATIO>`, `max_seeding_time_enabled=true`,
      `max_seeding_time=<PRIVATE_TRACKER_SEED_TIME_MINUTES>`.
@@ -896,10 +909,22 @@ episode.
   auto-extracts; only a small sample (if any) is visible to the *arr apps, which
   correctly reject it as a Sample rather than the real episode/movie — looks like a dead
   end with no obvious cause unless you know to check staging by hand. Confirmed live
-  against two independent real cases (Scrubs S08, MythBusters S20E02). The fix button
+  against two independent real cases (Scrubs S08, MythBusters S20E02). The fix
   extracts every unextracted first-volume `.rar` it finds with 7-Zip, then triggers a
   Sonarr/Radarr rescan (`DownloadedEpisodesScan`/`DownloadedMoviesScan`) so the
-  newly-visible files get imported.
+  newly-visible files get imported. **The background sweep runs this fix by itself**
+  (`DASHBOARD_AUTO_EXTRACT`, on by default): no push, no button, just an "Extracted
+  automatically" line in the in-app notification list. A failed unpack is retried on
+  the next two sweeps, since the usual cause is rclone not having brought down every
+  volume yet; only a third failure pushes. The button is still there for doing it by
+  hand.
+  **Archives are inspected before anything is unpacked.** If 7-Zip's listing shows an
+  executable, script, installer, shortcut or disk image (`.exe`, `.scr`, `.bat`, `.msi`,
+  `.lnk`, `.iso`, ...), a password, or no video file at all, nothing from that release
+  is extracted, automatically or by button, and you get one "Archive blocked, not
+  extracted" push naming the file. It's an extension tripwire for the obvious fake
+  release, not a virus scan. A blocked release stays in staging until you remove it
+  from the seedbox client.
 
 **Fix buttons** (each is preview-then-confirm — nothing mutates until you click confirm a
 second time): push Seerr's corrected root folder, retry a failed request, force a Prowlarr
@@ -1525,6 +1550,81 @@ After a dashboard code change: `sudo docker compose restart dashboard` (the repo
 bind-mounted into the container, so no rebuild). After a Caddyfile change: the same
 validate-then-`caddy reload` flow as everywhere else, minus the `MSYS_NO_PATHCONV=1`
 prefix, which is a Git-Bash-on-Windows workaround.
+
+---
+
+## Running on a Linux PC with the NAS as storage (`compose.pc.yml`)
+
+A third target, for when the NAS has the disks but not the horsepower (4 GB of RAM and no
+GPU made every app swap and every transcode a software one). An ordinary Linux box with an
+NVIDIA card runs **every container**; the NAS does nothing but serve its media over NFS.
+Built against Ubuntu Server 26.04 with Docker from Docker's own apt repo and
+`nvidia-container-toolkit`.
+
+`compose.pc.yml` layers **on top of** the NAS overlay, not instead of it:
+
+```bash
+COMPOSE_FILE=compose.yaml:compose.nas.yml:compose.pc.yml
+```
+
+### What's different from the NAS setup, and why
+
+| | NAS | Linux PC |
+|---|---|---|
+| Media paths | local volumes | the *same* paths, as NFS mounts of the NAS (`/volume1/media`, `/volume2/media2`, `/volume1/roms`) — one NFS mount per NAS volume, so Sonarr's hardlinks inside `/volume1/media` still work |
+| `${CONFIG_ROOT}` | `/volume1/docker/appdata` on the NAS | the same path, but a **local SSD directory**. Never put it on NFS: every app here keeps a SQLite (or MariaDB) database in it, and those corrupt over NFS |
+| `.env` | — | the NAS's `.env` with only `COMPOSE_FILE` and `LAN_PARENT_IFACE` changed (plus `COMPOSE_PROFILES`) |
+| Caddy | macvlan, `CADDY_LAN_IP` | the same IP, so the router's 443 forward and the Pi-hole records don't move — plus a **pinned MAC** (below) |
+| Jellyfin transcoding | software | NVENC (`runtime: nvidia`); `pc-migrate.sh cutover` flips `encoding.xml` to `nvenc` |
+| Realtime library monitor | works (inotify, once the watch limit is raised) | **dead by design** — inotify doesn't cross NFS. Sonarr/Radarr's native Jellyfin connection is the only library-update path |
+| Pi-hole | part of the overlay | profile-gated off (`pihole` profile) until it's deliberately moved |
+| Scheduled jobs | DSM Task Scheduler | `/etc/cron.d/acquisitions`, same `docker exec dashboard python scripts/<name>.py` lines |
+| `docker` | needs `sudo` | doesn't, for a user in the `docker` group |
+
+**Only one host may run the stack at a time.** Both would claim Caddy's LAN IP and both
+would write the same app databases. After a cutover the NAS's copy of the app data is
+stale; delete the NAS's three scheduled tasks and don't start its stack again without a
+plan to sync the data back first.
+
+### The pinned Caddy MAC
+
+`compose.pc.yml` sets `mac_address` on Caddy's macvlan interface (`CADDY_LAN_MAC`,
+defaulting to the address older Docker derived from the IP). Docker 28+ gives a recreated
+macvlan container a **random** MAC, and some routers (Google Wifi, for one) bind a port
+forward to a *device* — a MAC — not an IP. Without the pin, the first `docker compose up`
+after a recreate silently orphans the 443 forward: every public hostname returns a
+Cloudflare `522` while every LAN route keeps working, because LAN clients reach Caddy
+directly. A LAN-side `curl` does **not** test this. Test the public path through a
+Cloudflare edge address instead:
+
+```bash
+EDGE=$(curl -s -H 'accept: application/dns-json' \
+  'https://1.1.1.1/dns-query?name=watch.<domain>&type=A' | grep -o '"data":"[0-9.]*"' | head -1 | cut -d'"' -f4)
+curl -s -o /dev/null -w '%{http_code}\n' --resolve "watch.<domain>:443:$EDGE" https://watch.<domain>/
+```
+
+### Moving the stack: `scripts/pc-migrate.sh`
+
+On the NAS first: enable NFS (Control Panel → File Services), and give the PC's IP
+read/write NFS permission with **no squash mapping** on each media shared folder, plus
+read-only on the `docker` share (that's where the app data is copied from). Then, on the
+PC:
+
+```bash
+sudo bash pc-migrate.sh prepare    # safe any time: mounts, fstab, pre-copies app data, pulls images
+# ... on the NAS: sudo docker compose down ...
+sudo bash pc-migrate.sh cutover    # final rsync of app data, NVENC, docker compose up, cron
+sudo bash pc-migrate.sh rollback   # stops the stack here; then `docker compose up -d` on the NAS
+```
+
+`prepare` copies the app data while the NAS stack is still running, so the downtime in
+`cutover` is only a delta sync. `cutover` refuses to run while Jellyfin still answers on
+the NAS. The script also adds a systemd drop-in so Docker waits for the NFS mounts at
+boot — without it a container can start against an empty mountpoint.
+
+RomM's database is a named volume, which an `rsync` of the app data doesn't carry. Dump it
+on the NAS before `down` (`mariadb-dump` into `/volume1/docker/romm-db-<date>.sql`);
+`cutover` restores the newest dump into an empty `romm-db`.
 
 ---
 

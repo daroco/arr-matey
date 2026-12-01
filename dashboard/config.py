@@ -116,6 +116,11 @@ class Config:
         # cleared more than N hours ago may notify again when it returns. See state.py.
         _re = (env.get("DASHBOARD_RENOTIFY_HOURS") or "").strip()
         self.renotify_hours = int(_re) if _re and int(_re) > 0 else None
+        # Extract RAR-packed downloads automatically when the sweep finds them, instead
+        # of pushing a notification and waiting for a button click. On unless set to
+        # 0/false/no/off. See sweep.py's _auto_extract.
+        self.auto_extract = (env.get("DASHBOARD_AUTO_EXTRACT") or "1").strip().lower() \
+            not in ("0", "false", "no", "off")
         # Reused verbatim from scripts/rclone-sync.py/ddns-update.py's own vars --
         # same topic, so whatever's already subscribed on your phone just starts
         # receiving these too.

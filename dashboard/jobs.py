@@ -34,17 +34,33 @@ class JobRunner:
             self._locks[action_id] = asyncio.Lock()
         return self._locks[action_id]
 
-    def start_job(self, action_id, params, requested_by):
-        action = ACTIONS[action_id]
+    def _insert(self, action_id, params, requested_by):
         job_id = str(uuid.uuid4())
-        now = utcnow_iso()
         with self.db.conn:
             self.db.conn.execute(
                 "INSERT INTO action_run (id, action_id, params_json, requested_by, requested_at, status) VALUES (?,?,?,?,?,?)",
-                (job_id, action_id, json.dumps(params), requested_by, now, "pending"),
+                (job_id, action_id, json.dumps(params, sort_keys=True), requested_by, utcnow_iso(), "pending"),
             )
-        asyncio.create_task(self._run(job_id, action, params))
         return job_id
+
+    def start_job(self, action_id, params, requested_by):
+        job_id = self._insert(action_id, params, requested_by)
+        asyncio.create_task(self._run(job_id, ACTIONS[action_id], params))
+        return job_id
+
+    async def run_job(self, action_id, params, requested_by):
+        """Same tracked action_run row as start_job, but awaited: returns the finished
+        row. For callers that act on the outcome (sweep.py's automatic extraction)."""
+        job_id = self._insert(action_id, params, requested_by)
+        await self._run(job_id, ACTIONS[action_id], params)
+        return self.get_job(job_id)
+
+    def runs(self, action_id, params):
+        """Every run of this action with exactly these params, newest first."""
+        return self.db.conn.execute(
+            "SELECT * FROM action_run WHERE action_id = ? AND params_json = ? "
+            "ORDER BY requested_at DESC", (action_id, json.dumps(params, sort_keys=True)),
+        ).fetchall()
 
     async def _run(self, job_id, action, params):
         lock = self._lock_for(action.id) if action.single_flight else None
