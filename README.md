@@ -935,6 +935,16 @@ immediately instead of waiting for their schedule. The cleanup button's preview 
 literally that script's own `--dry-run` output — nothing to reimplement, it already makes
 the exact judgment call the preview needs.
 
+### Now playing (`/streams`, admins only)
+
+Who is watching what on Jellyfin right now: title, user and device, home or away, progress,
+and whether the stream is direct play, a remux or a transcode (with the codec, GPU or CPU,
+and Jellyfin's stated reason). Refreshes every 10 seconds. The page, its partial and the
+header link are restricted to Jellyfin administrators, since it shows other people's
+viewing. It needs `JELLYFIN_API_KEY` in `.env` (the same key `provision.py` uses) and is
+fetched only while the page is open. Host statistics are deliberately not here; that is
+`matey`'s job.
+
 ### Library completeness (`/library`)
 
 A second page, distinct from the per-request tracing above: which shows/movies Sonarr
