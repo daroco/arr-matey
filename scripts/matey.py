@@ -721,6 +721,11 @@ def main():
         every(seconds, stop, fn)
 
     console = Console()
+    if not args.once and not sys.stdout.isatty():
+        # `ssh host matey` without -t has no terminal to draw a live screen on, and
+        # would otherwise sit there blank. Show one frame and say how to get the live one.
+        args.once = True
+        print("no terminal here, so this is a single frame. for the live view: ssh -t <host> matey\n")
     if args.once:
         time.sleep(6)   # one pass of the slower collectors
         size = (console.size.width if sys.stdout.isatty() else 150, 46)
