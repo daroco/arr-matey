@@ -48,12 +48,21 @@ class JobRunner:
         asyncio.create_task(self._run(job_id, ACTIONS[action_id], params))
         return job_id
 
-    async def run_job(self, action_id, params, requested_by):
-        """Same tracked action_run row as start_job, but awaited: returns the finished
-        row. For callers that act on the outcome (sweep.py's automatic extraction)."""
-        job_id = self._insert(action_id, params, requested_by)
+    def create_job(self, action_id, params, requested_by):
+        """Records a 'pending' run without starting it. The row is what runs() and the
+        UI see, so a caller that queues work behind a lock creates it up front --
+        otherwise queued work is invisible and gets queued again."""
+        return self._insert(action_id, params, requested_by)
+
+    async def run_created(self, job_id, action_id, params):
+        """Runs a job made by create_job to completion and returns its finished row."""
         await self._run(job_id, ACTIONS[action_id], params)
         return self.get_job(job_id)
+
+    async def run_job(self, action_id, params, requested_by):
+        """Same tracked action_run row as start_job, but awaited: returns the finished
+        row. For callers that act on the outcome."""
+        return await self.run_created(self.create_job(action_id, params, requested_by), action_id, params)
 
     def runs(self, action_id, params):
         """Every run of this action with exactly these params, newest first."""
@@ -116,12 +125,12 @@ class JobRunner:
 
     def reconcile_orphaned(self):
         """Called once from main.py's lifespan on startup -- any job still marked
-        'running' from a previous process (crash, restart mid-job) gets marked
+        'running' or 'pending' (queued, never started) from a previous process (crash, restart mid-job) gets marked
         'interrupted' rather than spinning forever. See the plan's verification
         checklist item for exactly this scenario."""
         with self.db.conn:
             self.db.conn.execute(
-                "UPDATE action_run SET status = 'interrupted', finished_at = ? WHERE status = 'running'",
+                "UPDATE action_run SET status = 'interrupted', finished_at = ? WHERE status IN ('running', 'pending')",
                 (utcnow_iso(),),
             )
 

@@ -308,7 +308,9 @@ policy is described in its comment.
 **The dashboard's background sweep extracts RAR-packed downloads by itself**
 (`DASHBOARD_AUTO_EXTRACT`, `sweep.py`'s `_auto_extract`): silent on success, up to three
 attempts, and `extract_actions.inspect_archive` refuses any archive holding an
-executable/script, a password or no video before unpacking anything. An "Archive blocked,
+executable/script, a link, a path outside its folder or a password before unpacking anything
+(and re-checks what was actually written; an archive with no video is skipped, an unreadable one
+retried -- `tests/test_extract_safety.py` pins all of it). An "Archive blocked,
 not extracted" push is that check working, not a failure to debug.
 
 ## Repo-specific skills

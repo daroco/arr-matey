@@ -8,6 +8,9 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
+# DSM-specific from top to bottom (rc.d boot script, removing services the NAS could not
+# afford). On any other host it would do damage, not catch-up.
+[ -f /etc/synoinfo.conf ] || { echo "This script is for the Synology NAS only; this host is not one."; exit 1; }
 FORCE=0; LEAN=0; PIHOLE=0
 for a in "$@"; do case "$a" in
   --force-jellyfin) FORCE=1;; --lean) LEAN=1;; --pihole) PIHOLE=1;;
@@ -37,8 +40,16 @@ if echo "$HAVE" | grep -q "$WANT"; then
   note "jellyfin: already on $WANT"
 else
   KEY=$(envval JELLYFIN_API_KEY)
-  PLAYING=$(curl -s -m 15 -H "X-Emby-Token: $KEY" http://localhost:8096/Sessions | grep -o '"NowPlayingItem"' | wc -l)
-  if [ "$PLAYING" -gt 0 ] && [ "$FORCE" = 0 ]; then
+  # -f: an HTTP error (blank or wrong key) fails the call. A failed check must not read
+  # as "nobody is watching".
+  if SESSIONS=$(curl -sf -m 15 -H "X-Emby-Token: $KEY" http://localhost:8096/Sessions); then
+    PLAYING=$(printf '%s' "$SESSIONS" | grep -o '"NowPlayingItem"' | wc -l)
+  else
+    PLAYING=unknown
+  fi
+  if [ "$PLAYING" = unknown ] && [ "$FORCE" = 0 ]; then
+    note "jellyfin: SKIPPED, could not ask Jellyfin who is watching (check JELLYFIN_API_KEY). Pass --force-jellyfin to recreate anyway"
+  elif [ "$PLAYING" != unknown ] && [ "$PLAYING" -gt 0 ] && [ "$FORCE" = 0 ]; then
     note "jellyfin: SKIPPED, $PLAYING active playback session(s). Re-run later or pass --force-jellyfin"
   else
     docker compose pull jellyfin && docker compose up -d jellyfin \
@@ -49,7 +60,9 @@ fi
 
 echo "=== 2b. Remove RomM + Satisfactory (containers only; data and ROMs stay on disk) ==="
 GONE=""
+PROFILES=",$(envval COMPOSE_PROFILES),"
 for c in romm romm-db satisfactory; do
+  case "$c" in romm*) case "$PROFILES" in *,romm,*) continue;; esac;; esac   # RomM is wanted here: leave it
   if docker inspect "$c" >/dev/null 2>&1; then
     docker stop "$c" >/dev/null 2>&1; docker rm "$c" >/dev/null 2>&1 && GONE="$GONE $c"
   fi

@@ -918,13 +918,25 @@ episode.
   the next two sweeps, since the usual cause is rclone not having brought down every
   volume yet; only a third failure pushes. The button is still there for doing it by
   hand.
-  **Archives are inspected before anything is unpacked.** If 7-Zip's listing shows an
-  executable, script, installer, shortcut or disk image (`.exe`, `.scr`, `.bat`, `.msi`,
-  `.lnk`, `.iso`, ...), a password, or no video file at all, nothing from that release
-  is extracted, automatically or by button, and you get one "Archive blocked, not
-  extracted" push naming the file. It's an extension tripwire for the obvious fake
-  release, not a virus scan. A blocked release stays in staging until you remove it
-  from the seedbox client.
+  **Archives are inspected before anything is unpacked, and again afterwards.** If
+  7-Zip's listing shows an executable, script, installer, shortcut or disk image (`.exe`,
+  `.scr`, `.bat`, `.msi`, `.lnk`, `.iso`, ...), a symbolic or hard link, a path that
+  leaves its own folder, or a password, nothing from that release is extracted,
+  automatically or by button, and you get one "Archive blocked, not extracted" push
+  naming the file. What 7-Zip actually wrote is then checked a second time in the
+  `_extracting/` staging folder before any of it is moved to where Sonarr/Radarr look, so
+  a listing that lies does not get through. It's an extension tripwire for the obvious
+  fake release, not a virus scan, and not a sandbox: 7-Zip still runs inside the
+  dashboard container. A blocked release stays in staging until you remove it from the
+  seedbox client.
+  Three things are *not* a refusal: an archive with no video in it (a `Subs/` or
+  `Sample/` folder, a subtitle pack) is left alone while the rest of the release is
+  extracted; an archive 7-Zip cannot read yet (a volume still syncing, a stalled mount)
+  counts as an ordinary failed attempt and is retried; and too little free space for the
+  unpacked size fails the attempt before anything is written. After a successful unpack
+  the diagnosis stays quiet for two hours while the import runs; if the download is still
+  flagged after that, the unpack didn't fix it and the normal push goes out.
+  `python -m unittest discover -s tests` runs the checks for all of this.
 
 **Fix buttons** (each is preview-then-confirm — nothing mutates until you click confirm a
 second time): push Seerr's corrected root folder, retry a failed request, force a Prowlarr

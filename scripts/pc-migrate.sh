@@ -1,6 +1,6 @@
 #!/bin/bash
 # Move the stack from the Synology NAS onto this Linux PC. NAS stays as NFS storage.
-# Run ON THE PC:   sudo bash pc-migrate.sh prepare     (safe any time, changes nothing on the NAS)
+# Run ON THE PC:   sudo bash pc-migrate.sh prepare     (changes nothing on the NAS; refuses once the stack runs here)
 #                  sudo bash pc-migrate.sh cutover     (ONLY after `sudo docker compose down` on the NAS)
 #                  sudo bash pc-migrate.sh rollback    (stop here; then `docker compose up -d` on the NAS)
 # Needs on the NAS first (DSM, once): Control Panel > File Services > NFS > enable,
@@ -32,11 +32,23 @@ FSTAB
   systemctl daemon-reload
 }
 
+refuse_if_live() {
+  # sync_data replaces THIS host's app data and repo with the NAS's copy (rsync --delete).
+  # Before the move that is the point. After it, the NAS copy is the stale one and this
+  # would overwrite every live database, so both commands that sync stop here.
+  if docker ps --format '{{.Names}}' 2>/dev/null | grep -qxE 'jellyfin|sonarr|radarr|jellyseerr|caddy'; then
+    echo "The stack is already running on this host: refusing to copy the NAS's app data over it."
+    echo "(To redo the migration from scratch, run '$0 rollback' first.)"
+    exit 1
+  fi
+}
+
 sync_data() {  # $1 = extra rsync flag(s)
   rsync -aH --numeric-ids --delete $1 --exclude 'pihole/' --exclude '*.log' --exclude '*.log.*' \
     /mnt/nas-docker/appdata/ "$APPDATA"/
   rsync -a --numeric-ids --delete --exclude '__pycache__' /mnt/nas-docker/acquisitions/ "$REPO"/
-  git -c safe.directory="$REPO" -C "$REPO" pull -q origin nas   # the NAS checkout may be behind
+  # the NAS checkout may be behind; follow whatever branch it is on
+  git -c safe.directory="$REPO" -C "$REPO" pull -q origin "$(git -c safe.directory="$REPO" -C "$REPO" rev-parse --abbrev-ref HEAD)"
 }
 
 fix_env() {  # RomM is wanted on this host (profile "romm"); Pi-hole is not, yet.
@@ -48,7 +60,8 @@ restore_romm_db() {  # romm_db is a named volume on the NAS, so it travels as a 
   [ -n "$DUMP" ] || { echo "no romm-db-*.sql dump on the NAS docker share; RomM starts empty and rescans"; return 0; }
   cd "$REPO"
   docker compose up -d romm-db
-  PW=$(grep -E '^ROMM_DB_ROOT_PASSWORD=' .env | cut -d= -f2- | tr -d '"')
+  PW=$(grep -E '^ROMM_DB_ROOT_PASSWORD=' .env | cut -d= -f2- | tr -d '
+"')
   for i in $(seq 1 40); do docker exec romm-db mariadb -uroot -p"$PW" -e 'select 1' >/dev/null 2>&1 && break; sleep 3; done
   N=$(docker exec romm-db mariadb -uroot -p"$PW" -N -e "select count(*) from information_schema.tables where table_schema='romm'")
   if [ "$N" = 0 ]; then
@@ -60,6 +73,7 @@ restore_romm_db() {  # romm_db is a named volume on the NAS, so it travels as a 
 
 case "${1:-}" in
 prepare)
+  refuse_if_live
   showmount -e "$NAS" >/dev/null || { echo "NFS is not enabled/exported on $NAS yet (see header)"; exit 1; }
   mounts
   ls /volume1/media/tv >/dev/null && ls /volume2/media2/movies >/dev/null && echo "media mounts OK"
@@ -71,6 +85,7 @@ prepare)
   echo "PREPARED. app data: $(du -sh $APPDATA | cut -f1). Next: stop the stack on the NAS, then: sudo bash $REPO/scripts/pc-migrate.sh cutover"
   ;;
 cutover)
+  refuse_if_live
   mounts
   if curl -s -m 5 -o /dev/null "http://$NAS:8096/System/Info/Public"; then
     echo "Jellyfin still answers on the NAS. Run there first:  cd /volume1/docker/acquisitions && sudo docker compose down"; exit 1; fi
@@ -89,7 +104,7 @@ cutover)
   cat > /etc/cron.d/acquisitions <<'CRON'
 # Scheduled jobs that DSM Task Scheduler ran on the NAS.
 */5 * * * *    root docker exec dashboard python scripts/ddns-update.py >/dev/null 2>&1
-*/15 * * * *   root docker exec dashboard python scripts/rclone-sync.py >/dev/null 2>&1
+*/15 * * * *   root flock -n /run/lock/acq-rclone-sync.lock docker exec dashboard python scripts/rclone-sync.py >/dev/null 2>&1
 */30 * * * *   root docker exec dashboard python scripts/seedbox-cleanup.py >/dev/null 2>&1
 CRON
   chmod 644 /etc/cron.d/acquisitions

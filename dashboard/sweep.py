@@ -10,9 +10,11 @@ import json
 import logging
 import threading
 from collections import Counter, defaultdict
+from datetime import datetime, timedelta, timezone
 
 from . import correlate, rules
 from . import state as state_mod
+from .actions.extract_actions import BLOCKED_PREFIX, BUSY_PREFIX
 from .clients import local_fs
 from .notify import notify_ntfy
 
@@ -81,11 +83,6 @@ async def run_sweep(snap, cfg, db, *, notify=False, jobs=None):
         touched_keys.add((scope_type, scope_key, d.rule_id))
         if not notify:
             return
-        detail_json = json.dumps({"headline": d.headline, "detail": d.detail})
-        def upsert():
-            with write_lock:
-                return state_mod.upsert_diagnosis(db, scope_type, scope_key, d.rule_id, d.severity.value, detail_json)
-        _id, _first_seen, is_new = await asyncio.to_thread(upsert)
         auto_params, auto_handled = _should_auto_extract(cfg, jobs, d)
         if auto_params is not None:
             key = json.dumps(auto_params, sort_keys=True)
@@ -93,7 +90,14 @@ async def run_sweep(snap, cfg, db, *, notify=False, jobs=None):
                 auto_started.add(key)
                 _start_auto_extract(cfg, db, jobs, auto_params, title, request_id)
         if auto_handled:
+            # Deliberately before the upsert: a diagnosis recorded now would no longer be
+            # "new" on the day automatic handling lets go of it, and would never push.
             return
+        detail_json = json.dumps({"headline": d.headline, "detail": d.detail})
+        def upsert():
+            with write_lock:
+                return state_mod.upsert_diagnosis(db, scope_type, scope_key, d.rule_id, d.severity.value, detail_json)
+        _id, _first_seen, is_new = await asyncio.to_thread(upsert)
         if is_new and d.severity.value != "ok":
             group = pending[d.headline]
             if SEVERITY_RANK[d.severity.value] > SEVERITY_RANK[group["severity"]]:
@@ -165,11 +169,30 @@ _extract_tasks = set()   # strong refs, or the event loop may GC a running task
 # rclone has only brought down some of the .r00/.r01 volumes so far, and the next sweep
 # finds the rest. A safety-check refusal is never retried.
 AUTO_EXTRACT_MAX_FAILURES = 3
-BLOCKED_PREFIX = "Not extracted:"   # extract_actions' safety-check message
+# After a successful unpack the import is Sonarr/Radarr's job and can take a while (a
+# cross-volume copy of a large movie). The diagnosis stays quiet for this long; if the
+# archive rule is still firing after that, the unpack did not fix it and a person hears.
+AUTO_EXTRACT_SETTLE_HOURS = 2
 
 
 def _failures(runs):
-    return sum(1 for r in runs if r["status"] == "failed")
+    # "Already extracting" is a refused duplicate, not an attempt that failed.
+    return sum(1 for r in runs
+               if r["status"] == "failed" and not (r["error_text"] or "").startswith(BUSY_PREFIX))
+
+
+def _settling(runs):
+    """True while the newest successful unpack is recent enough to still be importing."""
+    done = [r["finished_at"] for r in runs if r["status"] == "ok" and r["finished_at"]]
+    if not done:
+        return False
+    try:
+        finished = datetime.fromisoformat(max(done))
+    except ValueError:
+        return False
+    if finished.tzinfo is None:
+        finished = finished.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) - finished < timedelta(hours=AUTO_EXTRACT_SETTLE_HOURS)
 
 
 def _gave_up(runs):
@@ -183,9 +206,12 @@ def _should_auto_extract(cfg, jobs, d):
     handled says the sweep owns this diagnosis and it must not push on its own --
     true while an attempt is running or more retries are still coming.
 
-    Stops for good after a success (if the rule still fires then, something else is
-    wrong and the normal diagnosis should speak), after a safety-check refusal, and
-    after AUTO_EXTRACT_MAX_FAILURES failed attempts, so nothing loops here forever."""
+    Stops for good after a success, after a safety-check refusal, and after
+    AUTO_EXTRACT_MAX_FAILURES failed attempts, so nothing loops here forever. After a
+    refusal or the last failure _auto_extract has already pushed, so the diagnosis stays
+    owned (quiet). After a success it stays quiet for AUTO_EXTRACT_SETTLE_HOURS and is
+    then released: handle_diagnosis has not recorded it while it was owned, so if the
+    rule is still firing it is news and gets its normal push."""
     if jobs is None or not cfg.auto_extract or d.rule_id != AUTO_EXTRACT_RULE:
         return None, False
     params = next((p for a, p in d.suggested_actions if a == AUTO_EXTRACT_ACTION), None)
@@ -194,20 +220,23 @@ def _should_auto_extract(cfg, jobs, d):
     runs = jobs.runs(AUTO_EXTRACT_ACTION, params)
     if any(r["status"] in ("pending", "running") for r in runs):
         return None, True
-    if any(r["status"] == "ok" for r in runs) or _gave_up(runs):
-        return None, False
+    if any(r["status"] == "ok" for r in runs):
+        return None, _settling(runs)
+    if _gave_up(runs):
+        return None, True
     return params, True
 
 
-async def _auto_extract(cfg, db, jobs, params, title, request_id):
+async def _auto_extract(cfg, db, jobs, params, title, request_id, job_id):
     async with _get_extract_lock():
         log.info(f"auto-extract: starting {params['torrent_name']} ({title})")
-        row = await jobs.run_job(AUTO_EXTRACT_ACTION, params, AUTO_EXTRACT_USER)
+        row = await jobs.run_created(job_id, AUTO_EXTRACT_ACTION, params)
     ok = row["status"] == "ok"
     outcome = (row["result_text"] if ok else row["error_text"]) or row["status"]
     log.info(f"auto-extract: {params['torrent_name']} -> {row['status']}: {outcome.splitlines()[0]}")
-    if not ok and not _gave_up(jobs.runs(AUTO_EXTRACT_ACTION, params)):
-        return   # a later sweep tries again; nothing to tell anyone yet
+    runs = jobs.runs(AUTO_EXTRACT_ACTION, params)
+    if not ok and (not _gave_up(runs) or any(r["status"] == "ok" for r in runs)):
+        return   # a later sweep tries again (or it already worked); nothing to tell anyone
     blocked = (row["error_text"] or "").startswith(BLOCKED_PREFIX)
     if ok:
         headline = "Extracted automatically"
@@ -230,7 +259,10 @@ async def _auto_extract(cfg, db, jobs, params, title, request_id):
 
 
 def _start_auto_extract(cfg, db, jobs, params, title, request_id):
-    task = asyncio.create_task(_auto_extract(cfg, db, jobs, params, title, request_id))
+    # The run is recorded before the task even starts waiting for the lock: a queued
+    # archive with no row looks untouched to the next sweep, which would queue it again.
+    job_id = jobs.create_job(AUTO_EXTRACT_ACTION, params, AUTO_EXTRACT_USER)
+    task = asyncio.create_task(_auto_extract(cfg, db, jobs, params, title, request_id, job_id))
     _extract_tasks.add(task)
 
     def done(t):
