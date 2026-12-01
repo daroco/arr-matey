@@ -38,6 +38,45 @@
 	}
 }
 
+# "Be right back" page: shown instead of a bare 502 whenever a backend is down
+# (restart, upgrade, host migration). Refreshes itself, so visitors land on the real
+# app as soon as it answers. 503 + Retry-After so Cloudflare passes the body through.
+(brb) {
+	handle_errors {
+		@down expression `{err.status_code} in [502, 503, 504]`
+		handle @down {
+			header Content-Type "text/html; charset=utf-8"
+			header Retry-After 60
+			header Cache-Control no-store
+			respond <<HTML
+				<!doctype html><html lang="en"><head><meta charset="utf-8">
+				<meta name="viewport" content="width=device-width,initial-scale=1">
+				<meta http-equiv="refresh" content="20"><title>Be right back</title>
+				<style>
+				html,body{height:100%;margin:0}
+				body{display:flex;align-items:center;justify-content:center;background:#141021;color:#f3eefc;font-family:system-ui,sans-serif;text-align:center;padding:16px;box-sizing:border-box}
+				.tv{font-size:88px;display:inline-block;animation:bob 2.4s ease-in-out infinite}
+				@keyframes bob{0%,100%{transform:translateY(0) rotate(-4deg)}50%{transform:translateY(-14px) rotate(4deg)}}
+				h1{font-size:34px;margin:18px 0 8px}
+				p{margin:6px 0;color:#c9bfe6;font-size:17px;line-height:1.5}
+				.dots span{animation:blink 1.4s infinite both;font-size:28px;color:#ff8ad1}
+				.dots span:nth-child(2){animation-delay:.2s}.dots span:nth-child(3){animation-delay:.4s}
+				@keyframes blink{0%,80%,100%{opacity:.15}40%{opacity:1}}
+				small{display:block;margin-top:22px;color:#7f74a3}
+				@media (prefers-reduced-motion:reduce){.tv,.dots span{animation:none}}
+				</style></head><body><main>
+				<div class="tv" aria-hidden="true">&#128250;</div>
+				<h1>Be right back!</h1>
+				<p>We're moving the popcorn machine to a bigger room.</p>
+				<p>Everything you were watching will be right where you left it.</p>
+				<div class="dots" aria-hidden="true"><span>&bull;</span><span>&bull;</span><span>&bull;</span></div>
+				<small>This page checks again by itself every 20 seconds.</small>
+				</main></body></html>
+				HTML 503
+		}
+	}
+}
+
 # Reusable guard for the LAN-only routes below: port 80 is never forwarded at
 # the router, so these are already unreachable from the internet -- this is
 # defense in depth against a future port-80 forward or misconfiguration, not
@@ -63,6 +102,7 @@ http://{$DOMAIN} {
 # backend) -- retired since it was 100% redundant with bare {$DOMAIN}, one
 # fewer public hostname to keep in DNS/DDNS/rate-limit config in sync.
 https://{$DOMAIN} {
+	import brb
 	rate_limit {
 		# Scoped to public (non-LAN) traffic only -- see the comment on the
 		# watch.{$DOMAIN} block below for why.
@@ -99,6 +139,7 @@ http://watch.{$DOMAIN} {
 # from outside the house once the router forwards 443 to this host. Coexists
 # with the http:// block above rather than replacing it -- both stay active.
 https://watch.{$DOMAIN} {
+	import brb
 	# General ceiling is generous enough for normal browsing/streaming (a single
 	# Jellyfin session fans out into many small image/segment requests), but
 	# still blunts scripted scanning against the one route on the internet.
@@ -158,6 +199,7 @@ http://stats.{$DOMAIN} {
 # traces, only Jellyfin admins can run fix actions -- so exposing it publicly hands
 # out no more access than Jellyfin/Seerr already do.
 https://stats.{$DOMAIN} {
+	import brb
 	# Same rate-limit shape as watch.{$DOMAIN}/{$DOMAIN} above, including
 	# the `not remote_ip private_ranges` guard -- without it, every LAN device
 	# sharing Docker Desktop's collapsed 172.18.0.1 identity would share one rate
@@ -203,6 +245,7 @@ http://games.{$DOMAIN} {
 # ceiling only -- never drop the `not remote_ip private_ranges` guard (see the
 # watch_general comment for the LAN false-lockout that guard prevents).
 https://games.{$DOMAIN} {
+	import brb
 	rate_limit {
 		zone games_general {
 			match {
@@ -243,6 +286,7 @@ http://ntfy.{$DOMAIN} {
 # reverse_proxy handles as-is. The login zone covers the token/login endpoints
 # the phone app and the web UI hit with credentials.
 https://ntfy.{$DOMAIN} {
+	import brb
 	rate_limit {
 		zone ntfy_general {
 			match {
