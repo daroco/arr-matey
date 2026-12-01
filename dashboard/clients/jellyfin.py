@@ -82,7 +82,10 @@ def _stream(s):
         "id": s.get("Id", ""),
         # Not every client can be driven: a DLNA renderer or an old app may not accept
         # remote control at all, and showing a message is its own capability.
-        "remote": bool(s.get("SupportsRemoteControl")),
+        # SupportsMediaControl is the flag Jellyfin's own dashboard keys its pause/stop
+        # buttons on. Seen live: the Android app's native player reports False here
+        # (its controllable session is a second, non-playing one for the same device).
+        "remote": bool(s.get("SupportsMediaControl")),
         "can_message": "DisplayMessage" in (s.get("SupportedCommands") or []),
         "title": title, "sub": sub,
         "user": s.get("UserName", "?"),

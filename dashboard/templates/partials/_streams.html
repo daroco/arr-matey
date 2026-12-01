@@ -26,6 +26,7 @@
     </div>
     <div class="stream-bar"><div style="width: {{ s.pct }}%"></div></div>
     <div class="stream-line muted">{{ s.pos }} / {{ s.total }}{% if s.paused %} &middot; paused{% endif %}</div>
+    {% if not s.remote %}<div class="stream-line muted">This player doesn't accept pause/stop from the server.</div>{% endif %}
     {% if s.id and (s.remote or s.can_message) %}
     <div class="stream-controls">
       {% if s.remote %}

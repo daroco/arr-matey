@@ -939,7 +939,7 @@ the exact judgment call the preview needs.
 
 Who is watching what on Jellyfin right now: title, user and device, home or away, progress,
 and whether the stream is direct play, a remux or a transcode (with the codec, GPU or CPU,
-and Jellyfin's stated reason). Refreshes every 10 seconds. The page, its partial and the
+and Jellyfin's stated reason). Refreshes every 10 seconds. Each stream has Pause/Resume and Stop buttons where the player accepts them (some, like the Android app's native player, don't) and a box that pops a message on that screen, the same as Jellyfin's own dashboard. The page, its partial and the
 header link are restricted to Jellyfin administrators, since it shows other people's
 viewing. It needs `JELLYFIN_API_KEY` in `.env` (the same key `provision.py` uses) and is
 fetched only while the page is open. Host statistics are deliberately not here; that is
