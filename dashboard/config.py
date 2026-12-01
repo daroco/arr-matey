@@ -93,6 +93,10 @@ class Config:
             f"{scheme}://{jf_ip}:{jf.get('port', 8096)}{jf.get('urlBase', '')}"
         )
 
+        # Only the admin-only /streams page uses this (GET /Sessions needs a real API
+        # key; login above does not). Same key provision.py's Jellyfin connection uses.
+        self.jellyfin_api_key = env.get("JELLYFIN_API_KEY", "")
+
         self.sonarr_base = env.get("SONARR_BASE_URL") or "http://localhost:8989"
         self.radarr_base = env.get("RADARR_BASE_URL") or "http://localhost:7878"
         self.prowlarr_base = env.get("PROWLARR_BASE_URL") or "http://localhost:9696"

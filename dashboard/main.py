@@ -15,12 +15,14 @@ from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.concurrency import run_in_threadpool
 
 from . import correlate, rules, sweep
 from . import state as state_mod
 from .actions import ACTIONS
 from .auth import COOKIE_NAME, AuthState, require_admin, require_session
 from .clients import local_fs
+from .clients import jellyfin as jellyfin_client
 from .clients.jellyfin import JellyfinAuthError
 from .config import Config
 from .db import Database
@@ -192,6 +194,34 @@ def create_app():
         series_gaps, movie_gaps = correlate.build_library_gaps(snap) if snap else ([], [])
         return tpl("library.html", request, series_gaps=series_gaps, movie_gaps=movie_gaps,
                    session=session, actions=ACTIONS)
+
+    # -----------------------------------------------------------------
+    # Now playing -- who is watching what on Jellyfin, and whether each stream is
+    # direct play, a remux or a transcode. Admin-only, page and partial both: it
+    # names other household members and what they watch, which a regular account
+    # has no business seeing. Fetched live per view (one cheap /Sessions call), not
+    # part of the poller's Snapshot -- nothing else needs it and nobody should be
+    # polling Jellyfin for it while the page is closed.
+    # -----------------------------------------------------------------
+
+    async def _streams_ctx():
+        if not cfg.jellyfin_api_key:
+            return {"streams": [], "error": "JELLYFIN_API_KEY is not set in .env."}
+        try:
+            streams = await run_in_threadpool(
+                jellyfin_client.now_playing, cfg.jellyfin_base, cfg.jellyfin_api_key)
+            return {"streams": streams, "error": None}
+        except Exception as e:   # one dead API must not 500 the page
+            log.warning(f"streams: {e}")
+            return {"streams": [], "error": f"Can't reach Jellyfin ({type(e).__name__})."}
+
+    @app.get("/streams", response_class=HTMLResponse)
+    async def streams_page(request: Request, session=Depends(require_admin)):
+        return tpl("streams.html", request, session=session, **(await _streams_ctx()))
+
+    @app.get("/partials/streams", response_class=HTMLResponse)
+    async def partial_streams(request: Request, session=Depends(require_admin)):
+        return tpl("partials/_streams.html", request, **(await _streams_ctx()))
 
     # -----------------------------------------------------------------
     # Single request trace

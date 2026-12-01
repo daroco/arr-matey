@@ -1,0 +1,27 @@
+{% if error %}
+  <div class="diagnosis error"><div class="headline">{{ error }}</div></div>
+{% elif not streams %}
+  <p class="muted">Nobody is watching right now.</p>
+{% else %}
+  <p class="muted">{{ streams|length }} stream{{ '' if streams|length == 1 else 's' }}</p>
+{% endif %}
+{% for s in streams %}
+  <div class="stream-card {{ s.method }}{% if s.paused %} paused{% endif %}">
+    <div class="stream-title">
+      {{ '&#9208;'|safe if s.paused else '&#9654;'|safe }} {{ s.title }}
+      {% if s.sub %}<span class="sub">&nbsp;{{ s.sub }}</span>{% endif %}
+    </div>
+    <div class="stream-line">
+      {{ s.user }} <span class="muted">on {{ s.device }}</span>
+      <span class="badge badge-{{ 'muted' if s.home else 'info' }}">{{ 'home' if s.home else 'away' }}</span>
+    </div>
+    <div class="stream-line">
+      {% if s.method == 'direct' %}<span class="badge badge-ok">direct play</span>
+      {% elif s.method == 'remux' %}<span class="badge badge-warn">remuxing</span>
+      {% else %}<span class="badge badge-err">transcoding</span>{% endif %}
+      <span class="muted">{{ s.detail }}{% if s.reasons %} ({{ s.reasons }}){% endif %}{% if s.mbps %} &middot; {{ s.mbps }} Mbps{% endif %}</span>
+    </div>
+    <div class="stream-bar"><div style="width: {{ s.pct }}%"></div></div>
+    <div class="stream-line muted">{{ s.pos }} / {{ s.total }}{% if s.paused %} &middot; paused{% endif %}</div>
+  </div>
+{% endfor %}

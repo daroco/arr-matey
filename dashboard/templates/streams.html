@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}Now playing{% endblock %}
+{% block content %}
+  <p><a href="/">&larr; all requests</a></p>
+  <h2>Now playing</h2>
+  <div hx-get="/partials/streams" hx-trigger="every 10s" hx-swap="innerHTML">
+    {% include "partials/_streams.html" %}
+  </div>
+{% endblock %}

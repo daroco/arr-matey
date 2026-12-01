@@ -1,6 +1,6 @@
 """
-Jellyfin client -- login only. This dashboard doesn't need anything else from Jellyfin;
-it exists purely so the dashboard's own login form can validate credentials the same
+Jellyfin client -- login, plus one read (now_playing, for the admin-only /streams
+page). Login exists so the dashboard's own login form can validate credentials the same
 way Seerr does (see Seerr's auth.js: it forwards the submitted username/password
 straight to this exact endpoint and trusts Jellyfin's answer -- credential delegation,
 not real SSO). Endpoint shape confirmed live during Phase 0: POST /Users/AuthenticateByName
@@ -8,6 +8,9 @@ requires an X-Emby-Authorization header identifying the calling client (no pre-s
 API key needed for login itself) and a {"Username", "Pw"} JSON body; a bad login is a
 plain 401.
 """
+
+import ipaddress
+import re
 
 import requests
 
@@ -37,3 +40,65 @@ def authenticate(base_url, username, password):
         raise JellyfinAuthError("invalid username or password")
     data = r.json()
     return data["User"], data.get("AccessToken", "")
+
+
+def _clock(ticks):
+    s = int((ticks or 0) / 10_000_000)   # Jellyfin ticks are 100 ns
+    return f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
+
+
+def _is_home(addr):
+    try:
+        return ipaddress.ip_address((addr or "").split("%")[0]).is_private
+    except ValueError:
+        return True
+
+
+def _stream(s):
+    item = s["NowPlayingItem"]
+    ps = s.get("PlayState") or {}
+    ti = s.get("TranscodingInfo") or {}
+    if item.get("Type") == "Episode":
+        title = "%s S%02dE%02d" % (item.get("SeriesName", "?"), item.get("ParentIndexNumber") or 0,
+                                   item.get("IndexNumber") or 0)
+        sub = item.get("Name", "")
+    else:
+        title = item.get("Name", "?") + (f" ({item['ProductionYear']})" if item.get("ProductionYear") else "")
+        sub = ""
+    # Same three-way split scripts/matey.py draws: no TranscodingInfo = direct play;
+    # TranscodingInfo with the video stream untouched = remux; otherwise a real transcode.
+    if ti and ti.get("IsVideoDirect") is False:
+        method = "transcode"
+        hw = ti.get("HardwareAccelerationType")
+        detail = "to %s on the %s" % (ti.get("VideoCodec", "?"), hw if hw and hw != "none" else "CPU")
+        reasons = ", ".join(re.sub(r"(?<!^)(?=[A-Z])", " ", r).lower()
+                            for r in (ti.get("TranscodeReasons") or [])[:2])
+    elif ti:
+        method, detail, reasons = "remux", "video untouched, audio or container converted", ""
+    else:
+        method, detail, reasons = "direct", "", ""
+    total, pos = item.get("RunTimeTicks") or 0, ps.get("PositionTicks") or 0
+    return {
+        "title": title, "sub": sub,
+        "user": s.get("UserName", "?"),
+        "device": s.get("DeviceName") or s.get("Client", "?"),
+        "home": _is_home(s.get("RemoteEndPoint")),
+        "paused": bool(ps.get("IsPaused")),
+        "method": method, "detail": detail, "reasons": reasons,
+        "mbps": round(ti["Bitrate"] / 1e6, 1) if ti.get("Bitrate") else None,
+        "pct": min(100, round(100 * pos / total)) if total else 0,
+        "pos": _clock(pos), "total": _clock(total),
+    }
+
+
+def now_playing(base_url, api_key):
+    """Every session currently playing something, as flat dicts ready for a template.
+    Needs a real API key (JELLYFIN_API_KEY) -- /Sessions is not available to the
+    credential-delegation login above. Raises on any request failure; the caller
+    decides how to show that."""
+    r = requests.get(
+        f"{base_url}/Sessions", params={"ActiveWithinSeconds": 180},
+        headers={"Authorization": f'MediaBrowser Token="{api_key}"'}, timeout=8,
+    )
+    r.raise_for_status()
+    return [_stream(s) for s in r.json() if s.get("NowPlayingItem")]
