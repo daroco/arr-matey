@@ -299,6 +299,17 @@ lives at `/opt/acquisitions` there, scheduled jobs are `/etc/cron.d/acquisitions
 needs no sudo for `dc`. inotify does not work over NFS, so Jellyfin's realtime monitor is dead
 there by design -- the arr apps' native Jellyfin connection is the only library-update path.
 Only one host may run the stack at a time (same Caddy IP, same databases).
+`scripts/matey.py` (installed as `matey` on that box) is a host-side terminal status board
+-- Jellyfin streams, CPU/GPU, network, storage, containers; `matey --once` over SSH is the
+quickest read of the machine's state. The playback custom formats in `provision.py` are
+sized for this GPU host (HEVC/10-bit/HDR neutral, AV1 rejected); the stricter no-GPU
+policy is described in its comment.
+
+**The dashboard's background sweep extracts RAR-packed downloads by itself**
+(`DASHBOARD_AUTO_EXTRACT`, `sweep.py`'s `_auto_extract`): silent on success, up to three
+attempts, and `extract_actions.inspect_archive` refuses any archive holding an
+executable/script, a password or no video before unpacking anything. An "Archive blocked,
+not extracted" push is that check working, not a failure to debug.
 
 ## Repo-specific skills
 
