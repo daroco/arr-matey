@@ -36,6 +36,7 @@ sync_data() {  # $1 = extra rsync flag(s)
   rsync -aH --numeric-ids --delete $1 --exclude 'pihole/' --exclude '*.log' --exclude '*.log.*' \
     /mnt/nas-docker/appdata/ "$APPDATA"/
   rsync -a --numeric-ids --delete --exclude '__pycache__' /mnt/nas-docker/acquisitions/ "$REPO"/
+  git -c safe.directory="$REPO" -C "$REPO" pull -q origin nas   # the NAS checkout may be behind
 }
 
 fix_env() {  # RomM is wanted on this host (profile "romm"); Pi-hole is not, yet.
