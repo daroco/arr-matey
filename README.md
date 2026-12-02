@@ -214,11 +214,12 @@ With `minFormatScore` at 0, AV1 is rejected outright rather than ranked lower. H
 re-downloaded just to change codec. The quality cutoffs on the profiles are untouched by
 `provision.py`.
 
-These scores assume a hardware transcoder (the Linux PC target). **On a host with no GPU**
-(the NAS, where one 1080p software encode pegs all four cores) use the stricter policy
-instead: set the HEVC and 10-bit scores to `-1000` and `PLAYBACK_CUTOFF_SCORE` to `50` in
-`provision.py`, which rejects those releases and replaces existing ones with H.264 over
-time (Wanted → Cutoff Unmet is the live redownload list). The two formats keep their
+Those are the scores for **`PLAYBACK_POLICY=gpu`** in `.env`: a host whose Jellyfin has a
+hardware transcoder (the Linux PC target). The default is **`PLAYBACK_POLICY=cpu`**, for a
+host that transcodes in software (Windows + Docker Desktop, or the NAS, where one 1080p
+software encode pegs all four cores): HEVC and 10-bit/HDR score `-1000` like AV1 and the
+cutoff score is `50`, which rejects those releases and replaces existing ones with H.264
+over time (Wanted → Cutoff Unmet is the live redownload list). The two formats keep their
 "Avoid" names either way, because renaming would orphan the ones already scored.
 
 **Operational note:** adding a custom format makes Sonarr rescore every episode file inside
@@ -716,6 +717,11 @@ doesn't care whether the request is for `/qbittorrent/...` or Transmission's `/r
    `--min-age 30s` skips files still being written remotely; rclone also writes to a
    `.partial` temp name and renames atomically on completion, which independently
    guards against Sonarr/Radarr importing a half-copied file.
+   Because `rclone sync` is a mirror, it would also delete a video the dashboard has just
+   unpacked from a RAR (that file exists only locally) before Sonarr/Radarr finished
+   importing it. So each run excludes every video sitting beside a `.rar`, plus the
+   dashboard's `_extracting/` work folder, and removes such a video itself once its
+   archive is gone, which is when the torrent has left the seedbox.
    Optional: set `NTFY_TOPIC` (and `NTFY_SERVER` if self-hosting) to get a
    [ntfy.sh](https://ntfy.sh) push notification as *video* files finish syncing down —
    sidecars (nfo/srt/sfv) and anything under a `Sample` path/filename are logged but not
@@ -1062,6 +1068,13 @@ no shared token, just the same household credentials working for both apps with 
 extra to manage. Any Jellyfin account can sign in and view traces; only accounts where
 Jellyfin reports `Policy.IsAdministrator: true` can see or run fix-action buttons, since
 those mutate real Sonarr/Radarr/Seerr config and this is now reachable from the internet.
+
+A session lasts 14 days, but its rights are not frozen at login: with `JELLYFIN_API_KEY`
+set, the dashboard re-asks Jellyfin about the account (at most once a minute), so an admin
+you demote loses the buttons within a minute and a disabled or deleted account is signed
+out. The session cookie is `HttpOnly`, `SameSite=Lax`, and `Secure` when you came in over
+HTTPS. Every state-changing request is a POST, and a POST whose `Origin` is any other
+site, including another hostname on the same domain, is refused with a 403.
 
 ### Setup
 

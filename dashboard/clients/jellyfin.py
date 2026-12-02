@@ -49,7 +49,10 @@ def _clock(ticks):
 
 def _is_home(addr):
     try:
-        return ipaddress.ip_address((addr or "").split("%")[0]).is_private
+        ip = ipaddress.ip_address((addr or "").split("%")[0])
+        # ::ffff:8.8.8.8 is the IPv4 address 8.8.8.8; judged as IPv6 it reads "private".
+        ip = getattr(ip, "ipv4_mapped", None) or ip
+        return ip.is_private
     except ValueError:
         return True
 
@@ -113,7 +116,7 @@ def now_playing(base_url, api_key):
 
 
 PLAYSTATE_COMMANDS = ("Pause", "Unpause", "Stop")
-SESSION_ID_RE = re.compile(r"^[0-9a-fA-F]{16,64}$")
+SESSION_ID_RE = re.compile(r"[0-9a-fA-F]{16,64}")
 
 
 def _post(base_url, api_key, path, **kwargs):
@@ -125,14 +128,29 @@ def _post(base_url, api_key, path, **kwargs):
 def playstate(base_url, api_key, session_id, command):
     """Pause / Unpause / Stop someone's playback -- the same call Jellyfin's own
     dashboard makes. Both arguments are validated here because they go into the URL."""
-    if command not in PLAYSTATE_COMMANDS or not SESSION_ID_RE.match(session_id):
+    if command not in PLAYSTATE_COMMANDS or not SESSION_ID_RE.fullmatch(session_id):
         raise ValueError("bad session id or command")
     _post(base_url, api_key, f"/Sessions/{session_id}/Playing/{command}")
 
 
 def send_message(base_url, api_key, session_id, text, header="Message from the server", timeout_ms=10000):
     """Pop a message on that client's screen (Jellyfin's "send message to device")."""
-    if not SESSION_ID_RE.match(session_id):
+    if not SESSION_ID_RE.fullmatch(session_id):
         raise ValueError("bad session id")
     _post(base_url, api_key, f"/Sessions/{session_id}/Message",
           json={"Header": header, "Text": text, "TimeoutMs": timeout_ms})
+
+
+def user_standing(base_url, api_key, user_id):
+    """What Jellyfin says about this account right now: "admin", "user", or "gone"
+    (deleted or disabled). Raises on a request failure -- the caller decides what an
+    unreachable Jellyfin means."""
+    r = requests.get(f"{base_url}/Users/{user_id}",
+                     headers={"Authorization": f'MediaBrowser Token="{api_key}"'}, timeout=8)
+    if r.status_code in (400, 404):
+        return "gone"
+    r.raise_for_status()
+    policy = r.json().get("Policy") or {}
+    if policy.get("IsDisabled"):
+        return "gone"
+    return "admin" if policy.get("IsAdministrator") else "user"

@@ -147,6 +147,10 @@ def r_unextracted_archive(attempt, staging_root, arr):
     exact false-positive happened on Scrubs immediately after a successful import)."""
     if attempt.torrent is None or attempt.torrent.state_normalized not in ("seeding", "complete_paused"):
         return None  # don't suggest extracting a still-downloading, possibly-incomplete archive
+    if (attempt.torrent.progress or 0) < 0.999:
+        # "complete_paused" also covers a download someone stopped part-way (qBittorrent's
+        # stoppedDL/pausedDL); with extraction automatic, that must not count as finished.
+        return None
     was_imported = any(s.stage.value == "imported" and s.status == "done" for s in attempt.stages)
     if was_imported:
         return None

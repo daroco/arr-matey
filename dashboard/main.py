@@ -11,9 +11,10 @@ import logging
 import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
@@ -84,6 +85,20 @@ def create_app():
     app.state.jobs = jobs
     app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
 
+    @app.middleware("http")
+    async def same_origin_writes(request: Request, call_next):
+        # Every state-changing route here is a POST made by this app's own pages. A
+        # browser says where a POST came from (Origin); if that is not this very host,
+        # the request was forged from another site -- including a sibling hostname on
+        # the same domain, which the cookie's SameSite=Lax does not stop. Requests with
+        # no Origin (curl, scripts) carry no browser cookie jar to abuse and pass.
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            origin = request.headers.get("origin")
+            if origin is not None and urlsplit(origin).netloc.lower() != request.headers.get("host", "").lower():
+                log.warning(f"refused cross-origin {request.method} {request.url.path} from {origin}")
+                return PlainTextResponse("Cross-origin request refused.", status_code=403)
+        return await call_next(request)
+
     def tpl(name, request, **ctx):
         return templates.TemplateResponse(name, {"request": request, "cfg": cfg, **ctx})
 
@@ -98,11 +113,16 @@ def create_app():
     @app.post("/login")
     async def login_submit(request: Request, username: str = Form(...), password: str = Form(...)):
         try:
-            cookie_value = auth.login(username, password)
+            cookie_value = await run_in_threadpool(auth.login, username, password)
         except JellyfinAuthError:
             return tpl("login.html", request, error="Invalid username or password.")
         resp = RedirectResponse(url="/", status_code=303)
-        resp.set_cookie(COOKIE_NAME, cookie_value, httponly=True, samesite="lax", max_age=14 * 86400)
+        # Secure whenever the visitor came in over HTTPS (Caddy says so in
+        # X-Forwarded-Proto), so the cookie is never sent in clear text afterwards. The
+        # LAN-only plain-HTTP route still gets a working, non-Secure cookie.
+        https = request.headers.get("x-forwarded-proto", request.url.scheme).split(",")[0].strip() == "https"
+        resp.set_cookie(COOKIE_NAME, cookie_value, httponly=True, samesite="lax", secure=https,
+                        max_age=14 * 86400)
         return resp
 
     @app.post("/logout")

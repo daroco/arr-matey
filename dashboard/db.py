@@ -164,7 +164,11 @@ class Database:
                 f"DELETE FROM download_state WHERE removed_at IS NOT NULL AND removed_at < {cutoff_sql}"
             )
             self.conn.execute(
-                f"DELETE FROM action_run WHERE finished_at IS NOT NULL AND finished_at < {cutoff_sql}"
+                # The sweep's own runs are its memory of what it already tried or refused
+                # (sweep.py's _should_auto_extract). Forgetting them would re-inspect,
+                # re-extract and re-notify an archive that is still sitting in staging.
+                f"DELETE FROM action_run WHERE finished_at IS NOT NULL AND finished_at < {cutoff_sql} "
+                f"AND requested_by != 'auto'"
             )
             self.conn.execute(
                 f"DELETE FROM diagnosis WHERE cleared_at IS NOT NULL AND cleared_at < {cutoff_sql}"

@@ -312,6 +312,11 @@ executable/script, a link, a path outside its folder or a password before unpack
 (and re-checks what was actually written; an archive with no video is skipped, an unreadable one
 retried -- `tests/test_extract_safety.py` pins all of it). An "Archive blocked,
 not extracted" push is that check working, not a failure to debug.
+`rclone-sync.py` excludes unpacked videos (any video beside a `.rar`) from its mirror and
+removes them itself once the archive is gone; `PLAYBACK_POLICY` (`gpu` on this host, `cpu`
+default) picks which format policy `provision.py` applies; the dashboard re-checks a
+session's admin flag with Jellyfin every minute and refuses cross-origin POSTs. `python -m
+unittest discover -s tests` covers these (7-Zip and Jellyfin are faked).
 
 ## Repo-specific skills
 

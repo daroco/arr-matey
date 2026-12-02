@@ -394,17 +394,23 @@ def configure_safety_custom_format(app, label):
 #     before the RTX 30 series decodes it, which puts every AV1 transcode on the CPU.
 #   - cutoffFormatScore is 0, so an existing HEVC file is NOT "cutoff unmet" and nothing
 #     is re-downloaded just to change codec.
-# On a host with no GPU (the Synology NAS target) the old stricter policy is the right
-# one -- set the two neutral scores back to -1000 and PLAYBACK_CUTOFF_SCORE to 50, and
-# HEVC/10-bit releases are rejected and existing ones replaced by H.264 over time.
+# That is PLAYBACK_POLICY=gpu in .env. Which policy fits depends on the host, so it is a
+# setting, not a constant, and the default is the cautious one:
+# PLAYBACK_POLICY=cpu (the default; the Windows/Docker Desktop and Synology targets, which
+# transcode in software): HEVC and 10-bit/HDR score -1000 like AV1 and the cutoff score
+# is 50, so those releases are rejected and existing ones are replaced by H.264 over time.
 # The quality cutoffs on the existing profiles are deliberately left alone.
+PLAYBACK_POLICY = (dotenv_values(ENV_PATH).get("PLAYBACK_POLICY") or "cpu").strip().lower()
+if PLAYBACK_POLICY not in ("gpu", "cpu"):
+    raise SystemExit(f"PLAYBACK_POLICY must be 'gpu' or 'cpu', not {PLAYBACK_POLICY!r}")
+_HARD = 0 if PLAYBACK_POLICY == "gpu" else -1000   # score for what only a GPU transcodes cheaply
 PLAYBACK_CF = {
-    "Avoid - HEVC/x265": (r"(?i)\b(x265|h\.?265|hevc)\b", 0),
-    "Avoid - 10-bit/HDR/DV": (r"(?i)\b(10.?bit|hi10p?|hdr10?\+?|dolby.?vision|dv)\b", 0),
+    "Avoid - HEVC/x265": (r"(?i)\b(x265|h\.?265|hevc)\b", _HARD),
+    "Avoid - 10-bit/HDR/DV": (r"(?i)\b(10.?bit|hi10p?|hdr10?\+?|dolby.?vision|dv)\b", _HARD),
     "Avoid - AV1": (r"(?i)\bav1\b", -1000),
     "Prefer - H.264": (r"(?i)\b(x264|h\.?264|avc)\b", 50),
 }
-PLAYBACK_CUTOFF_SCORE = 0
+PLAYBACK_CUTOFF_SCORE = 0 if PLAYBACK_POLICY == "gpu" else 50
 
 
 def configure_playback_custom_formats(app, label):
@@ -767,7 +773,8 @@ def main():
     configure_safety_custom_format(sonarr, "Sonarr")
     configure_safety_custom_format(radarr, "Radarr")
 
-    log.info("=== Playback: prefer H.264, allow HEVC/10-bit/HDR, reject AV1 ===")
+    log.info("=== Playback (PLAYBACK_POLICY=%s): prefer H.264, %s HEVC/10-bit/HDR, reject AV1 ===",
+             PLAYBACK_POLICY, "allow" if PLAYBACK_POLICY == "gpu" else "reject")
     configure_playback_custom_formats(sonarr, "Sonarr")
     configure_playback_custom_formats(radarr, "Radarr")
 
