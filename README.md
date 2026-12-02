@@ -1663,6 +1663,33 @@ on the NAS before `down` (`mariadb-dump` into `/volume1/docker/romm-db-<date>.sq
 
 ---
 
+### Keeping images current (`scripts/update-images.py`)
+
+Nothing in Compose updates a running container. The `:latest` and major-version tags only
+move when someone pulls, and the dashboard image freezes 7-Zip and rclone at whatever
+shipped on the day it was built, which matters because 7-Zip unpacks archives from the
+internet. `scripts/update-images.py` is the weekly refresh, from cron on Mondays at
+09:30 UTC (`/etc/cron.d/acquisitions`):
+
+1. pulls every running service's image and rebuilds `caddy` and `dashboard` on fresh base
+   layers;
+2. recreates **only** the containers whose image changed, never starting anything that
+   was stopped and never applying unrelated compose changes;
+3. skips everything in `UPDATE_SKIP` (default `jellyfin`, which is pinned and bumped by
+   hand, see "Bumping the Jellyfin version");
+4. holds Caddy back while anyone is watching (every stream runs through it) and the
+   dashboard back while it is unpacking or syncing; those wait for the next run;
+5. sends one ntfy push when something was updated, deferred or failed, and nothing
+   otherwise.
+
+`sudo python3 scripts/update-images.py --dry-run` pulls and builds but recreates nothing.
+Replaced images are kept for 14 days and `${CONFIG_ROOT}/update-images.log` records the
+old image ID for every recreate, so a bad update is rolled back with
+`docker tag <old id> <image>` and `docker compose up -d <service>`. It runs on the host
+with the system Python (stdlib only) and does not `git pull`.
+
+---
+
 ### `matey`: a terminal dashboard for the box itself
 
 `scripts/matey.py` is a live, read-only status board for the Linux host, for the monitor

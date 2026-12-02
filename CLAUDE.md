@@ -317,6 +317,9 @@ removes them itself once the archive is gone; `PLAYBACK_POLICY` (`gpu` on this h
 default) picks which format policy `provision.py` applies; the dashboard re-checks a
 session's admin flag with Jellyfin every minute and refuses cross-origin POSTs. `python -m
 unittest discover -s tests` covers these (7-Zip and Jellyfin are faked).
+`scripts/update-images.py` (host cron, Mondays 09:30 UTC) is the only thing that updates
+containers: pulls, rebuilds `caddy`/`dashboard`, recreates only what changed, skips
+`UPDATE_SKIP` (Jellyfin), and defers Caddy while someone is watching.
 
 ## Repo-specific skills
 
