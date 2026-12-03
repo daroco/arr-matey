@@ -345,6 +345,99 @@ services:
       retries: 5
     restart: unless-stopped
 
+  # Game requests for RomM (GG Requestz, github.com/XTREEMMAK/ggrequestz) -- the
+  # Seerr of the games side: people search IGDB, request a title, and it is
+  # cross-checked against RomM's library ("Available"). It does not fetch
+  # anything; a request is a note to the admin, pushed to ntfy through its
+  # outbound webhook (GGREQUESTZ_WEBHOOK_URL, an ntfy templated-publish URL, see
+  # README). Rides the romm profile: no RomM, no requests app.
+  # Its own accounts (basic auth: the first visitor creates the admin), not
+  # Jellyfin logins -- it only speaks OIDC, which this stack doesn't run.
+  # LAN-only for now: published on the host port, no Caddy route. Major-pinned so
+  # scripts/update-images.py picks up its (frequent, sometimes security) point
+  # releases; it runs its own DB migrations on start (AUTO_MIGRATE).
+  ggrequestz:
+    profiles:
+      - romm
+    image: ghcr.io/xtreemmak/ggrequestz:1
+    container_name: ggrequestz
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - TZ=${TZ:-UTC}
+      - NODE_ENV=production
+      - AUTO_MIGRATE=true
+      - POSTGRES_HOST=ggrequestz-db
+      - POSTGRES_PORT=5432
+      - POSTGRES_DB=ggrequestz
+      - POSTGRES_USER=ggrequestz
+      - POSTGRES_PASSWORD=${GGREQUESTZ_DB_PASSWORD}
+      - REDIS_URL=redis://ggrequestz-redis:6379
+      - AUTH_METHOD=basic
+      - SESSION_SECRET=${GGREQUESTZ_SESSION_SECRET}
+      # Same Twitch/IGDB app RomM already uses.
+      - IGDB_CLIENT_ID=${IGDB_CLIENT_ID}
+      - IGDB_CLIENT_SECRET=${IGDB_CLIENT_SECRET}
+      # Server-side calls go container-to-container; links and covers in the
+      # browser go to RomM's public hostname.
+      - LIBRARY_KIND=romm
+      - LIBRARY_URL=http://romm:8080
+      - LIBRARY_PUBLIC_URL=https://games.${DOMAIN}
+      - LIBRARY_API_TOKEN=${GGREQUESTZ_ROMM_TOKEN:-}
+      - LIBRARY_SYNC_ENABLED=true
+      - REQUEST_WEBHOOK_URL=${GGREQUESTZ_WEBHOOK_URL:-}
+      # The URL people actually type. Form posts are refused as cross-site when
+      # the browser's Origin doesn't match it.
+      - PUBLIC_SITE_URL=${GGREQUESTZ_URL}
+      - ORIGIN=${GGREQUESTZ_URL}
+      # One PM2 worker per core by default; two is plenty for a household.
+      - PM2_INSTANCES=2
+    ports:
+      - "${GGREQUESTZ_PORT:-3000}:3000"
+    depends_on:
+      ggrequestz-db:
+        condition: service_healthy
+      ggrequestz-redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Named volume, same reasoning as romm-db. Backup: `docker exec ggrequestz-db
+  # pg_dump -U ggrequestz ggrequestz`. Never published to the host.
+  ggrequestz-db:
+    profiles:
+      - romm
+    image: postgres:15-alpine
+    container_name: ggrequestz-db
+    environment:
+      - TZ=${TZ:-UTC}
+      - POSTGRES_DB=ggrequestz
+      - POSTGRES_USER=ggrequestz
+      - POSTGRES_PASSWORD=${GGREQUESTZ_DB_PASSWORD}
+      - POSTGRES_INITDB_ARGS=--encoding=UTF-8 --lc-collate=C --lc-ctype=C
+    volumes:
+      - ggrequestz_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ggrequestz -d ggrequestz"]
+      start_period: 30s
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # Cache only; losing it loses nothing.
+  ggrequestz-redis:
+    profiles:
+      - romm
+    image: redis:7-alpine
+    container_name: ggrequestz-redis
+    command: redis-server --maxmemory 128mb --maxmemory-policy allkeys-lru
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    restart: unless-stopped
+
   # Self-hosted push notifications (ntfy) -- replaces the public ntfy.sh relay
   # every script and the dashboard used to post to, after its free-tier daily
   # message cap got hit for real. Same shape as every other HTTP app here:
@@ -383,3 +476,4 @@ volumes:
   caddy_config:
   romm_db:
   romm_redis:
+  ggrequestz_db:
