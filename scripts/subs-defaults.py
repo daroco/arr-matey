@@ -93,8 +93,22 @@ def plan(tracks):
         want = t is target
         have = bool(t.get("properties", {}).get("default_track", False))
         if want != have:
-            edits.append((t["properties"]["number"], want))
+            edits.append((f"@{t['properties']['number']}", want))
     return edits
+
+
+def plan_from_jellyfin(streams):
+    """Same decision from Jellyfin's own reading of the file, for the rare MKV whose
+    header mkvmerge cannot print (a track name in a legacy encoding cuts its JSON short).
+    Tracks are addressed as the Nth subtitle track (mkvpropedit's track:sN), counted in
+    the file's order, which is the order of Jellyfin's stream indexes."""
+    subs = sorted((m for m in streams if m.get("Type") == "Subtitle" and not m.get("IsExternal")),
+                  key=lambda m: m["Index"])
+    def good(m):
+        return (m.get("Codec") or "").lower() in JF_TEXT and (m.get("Language") or "").lower() in ENGLISH \
+            and not m.get("IsForced")
+    target = next((m for m in subs if good(m)), None)
+    return [(f"s{k}", m is target) for k, m in enumerate(subs, 1) if (m is target) != bool(m.get("IsDefault"))]
 
 
 def ensure_image():
@@ -121,7 +135,7 @@ def main():
             if p.lower().endswith(".mkv") and suspicious(it.get("MediaStreams") or []):
                 hp = host_path(p, env)
                 if hp:
-                    todo.append((it["Id"], hp))
+                    todo.append((it["Id"], hp, it.get("MediaStreams") or []))
     if args.limit:
         todo = todo[:args.limit]
     print(f"{len(todo)} file(s) to check")
@@ -136,7 +150,7 @@ def main():
     subprocess.run(run + [IMAGE, "infinity"], check=True, capture_output=True)
     changed, clean, failed = 0, 0, []
     try:
-        for n, (item_id, path) in enumerate(todo, 1):
+        for n, (item_id, path, streams) in enumerate(todo, 1):
             tracks, err = None, ""
             for _attempt in range(3):   # the first exec can race the helper's start
                 ident = subprocess.run(["docker", "exec", HELPER, "mkvmerge", "-J", path],
@@ -150,10 +164,7 @@ def main():
                     break
                 except ValueError:
                     time.sleep(2)
-            if tracks is None:
-                failed.append(f"{Path(path).name}: mkvmerge could not read it: {err[-150:]}")
-                continue
-            edits = plan(tracks)
+            edits = plan(tracks) if tracks is not None else plan_from_jellyfin(streams)
             if not edits:
                 clean += 1
                 continue
@@ -163,7 +174,7 @@ def main():
                 continue
             cmd = ["docker", "exec", HELPER, "mkvpropedit", "-q", path]
             for num, v in edits:
-                cmd += ["--edit", f"track:@{num}", "--set", f"flag-default={int(v)}"]
+                cmd += ["--edit", f"track:{num}", "--set", f"flag-default={int(v)}"]
             p = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
             if p.returncode not in (0, 1):   # 1 = warnings only
                 failed.append(f"{Path(path).name}: {(p.stdout + p.stderr).strip()[-200:]}")
