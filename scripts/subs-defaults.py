@@ -25,6 +25,7 @@ import argparse
 import json
 import subprocess
 import sys
+import time
 import urllib.request
 from pathlib import Path
 
@@ -134,12 +135,17 @@ def main():
     changed, clean, failed = 0, 0, []
     try:
         for n, (item_id, path) in enumerate(todo, 1):
-            ident = subprocess.run(["docker", "exec", HELPER, "mkvmerge", "-J", path],
-                                   capture_output=True, text=True, timeout=300)
-            try:
-                tracks = json.loads(ident.stdout).get("tracks", [])
-            except ValueError:
-                failed.append(f"{Path(path).name}: mkvmerge could not read it")
+            tracks = None
+            for _attempt in range(3):   # the first exec can race the helper's start
+                ident = subprocess.run(["docker", "exec", HELPER, "mkvmerge", "-J", path],
+                                       capture_output=True, text=True, timeout=300)
+                try:
+                    tracks = json.loads(ident.stdout).get("tracks", [])
+                    break
+                except ValueError:
+                    time.sleep(2)
+            if tracks is None:
+                failed.append(f"{Path(path).name}: mkvmerge could not read it: {ident.stderr.strip()[-150:]}")
                 continue
             edits = plan(tracks)
             if not edits:
