@@ -94,7 +94,9 @@ class AuthState:
             return None
         try:
             return self.serializer.loads(cookie_value)
-        except BadSignature:
+        except (BadSignature, ValueError):
+            # ValueError covers a cookie that is not even valid base64 (binascii.Error):
+            # a mangled or foreign cookie means "signed out", not a 500.
             return None
 
     def session_for(self, cookie_value):

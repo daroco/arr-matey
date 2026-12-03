@@ -20,6 +20,13 @@ from dashboard.clients import jellyfin  # noqa: E402
 from dashboard.models import utcnow_iso  # noqa: E402
 
 
+class CookieTests(unittest.TestCase):
+    def test_garbage_cookie_is_signed_out_not_an_error(self):
+        st = auth_mod.AuthState(SimpleNamespace(conn=sqlite3.connect(":memory:")), SimpleNamespace(), "secret")
+        for junk in ("eyJhIjoxfQ.x.y", "abc", "a.b", "%%%"):
+            self.assertIsNone(st._unsign(junk))
+
+
 class StandingTests(unittest.TestCase):
     """A session's rights follow Jellyfin, not the moment of login."""
 
