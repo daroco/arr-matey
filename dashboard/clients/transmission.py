@@ -60,3 +60,26 @@ class TransmissionClient:
     def torrents(self):
         data = self._rpc("torrent-get", {"fields": FIELDS})
         return data.get("arguments", {}).get("torrents", [])
+
+    # --- used by the game fetcher (dashboard/games.py) ---
+
+    def add(self, kind, payload):
+        """Add a torrent ("torrent", bytes) or ("magnet", uri) into the default download
+        directory -- the one rclone-sync.py mirrors home. Returns (hashString, name)."""
+        import base64
+        args = {"metainfo": base64.b64encode(payload).decode()} if kind == "torrent" else {"filename": payload}
+        data = self._rpc("torrent-add", args)
+        if data.get("result") != "success":
+            raise SourceError("transmission", data.get("result", "torrent-add failed"))
+        t = data["arguments"].get("torrent-added") or data["arguments"].get("torrent-duplicate") or {}
+        return t.get("hashString", "").lower(), t.get("name", "")
+
+    def get(self, info_hash):
+        data = self._rpc("torrent-get", {"ids": [info_hash], "fields": FIELDS + ["error", "errorString"]})
+        found = data.get("arguments", {}).get("torrents", [])
+        return found[0] if found else None
+
+    def remove(self, info_hash, delete_data=True):
+        data = self._rpc("torrent-remove", {"ids": [info_hash], "delete-local-data": delete_data})
+        if data.get("result") != "success":
+            raise SourceError("transmission", data.get("result", "torrent-remove failed"))

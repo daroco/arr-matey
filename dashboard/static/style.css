@@ -138,3 +138,15 @@ pre.log { background: #0d0f12; padding: 0.75rem; border-radius: 4px; max-height:
 .stream-controls form { margin: 0; display: flex; gap: 0.4rem; flex: 1 1 240px; }
 .stream-controls input[type=text] { flex: 1; min-width: 0; background: transparent; border: 1px solid var(--border); color: var(--text); padding: 0.35rem 0.6rem; border-radius: 4px; }
 button.danger { background: transparent; color: var(--err); border: 1px solid var(--err); }
+
+/* Games (game fetcher) */
+.game-new { display: flex; gap: 0.4rem; flex-wrap: wrap; align-items: center; margin: 0.8rem 0 1rem; }
+.game-new input[type=text] { flex: 1 1 220px; min-width: 0; background: transparent; border: 1px solid var(--border); color: var(--text); padding: 0.35rem 0.6rem; border-radius: 4px; }
+.game-new select, .stream-controls select { background: var(--bg, transparent); border: 1px solid var(--border); color: var(--text); padding: 0.35rem 0.4rem; border-radius: 4px; max-width: 100%; }
+.game-results { margin-top: 0.6rem; }
+.game-results td { padding: 0.45rem 0.3rem; border-top: 1px solid var(--border); vertical-align: middle; word-break: break-word; }
+.game-results .badge { margin-left: 0.3rem; }
+.game-grab { width: 1%; white-space: nowrap; }
+.game-grab form { margin: 0; }
+.htmx-indicator { display: none; }
+.htmx-request .htmx-indicator, .htmx-request.htmx-indicator { display: inline; }

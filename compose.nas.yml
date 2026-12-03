@@ -110,6 +110,8 @@ services:
       - ${CONFIG_ROOT}:${CONFIG_ROOT}
       - ${MEDIA_ROOT}:${MEDIA_ROOT}
       - ${MOVIES_ROOT:-${MEDIA_ROOT}}:${MOVIES_ROOT:-${MEDIA_ROOT}}
+      # RomM's library, for the game fetcher (dashboard/games.py) to copy games into.
+      - ${ROMS_ROOT:-/volume1/roms}:${ROMS_ROOT:-/volume1/roms}
     restart: unless-stopped
 
   pihole:

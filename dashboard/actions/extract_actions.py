@@ -88,14 +88,17 @@ def _escapes(member):
     return p.startswith("/") or re.match(r"^[A-Za-z]:", p) is not None or ".." in p.split("/")
 
 
-def inspect_archive(rar):
+def inspect_archive(rar, blocked_exts=BLOCKED_EXTS, want_exts=None):
     """Lists an archive without extracting it and returns an Inspection.
 
     UNSAFE: an entry with a BLOCKED_EXTS extension, a symbolic or hard link, a path that
     leaves the extraction folder, or encryption (nothing here knows a password).
     RETRY: 7-Zip could not list it or timed out -- typically a volume rclone has not
     brought down yet, or a stalled NFS mount; not evidence of anything bad.
-    SKIP: readable and harmless, but no video in it, so there is nothing to import."""
+    SKIP: readable and harmless, but no video in it, so there is nothing to import.
+
+    The game fetcher (games.py) reuses this with its own blocklist (disc images are what
+    a console game IS) and its platform's ROM extensions in place of video."""
     try:
         proc = subprocess.run(
             [SEVENZIP, "l", "-slt", "-ba", str(rar)], capture_output=True, text=True,
@@ -134,11 +137,11 @@ def inspect_archive(rar):
     outside = [f for f in files if _escapes(f)]
     if outside:
         return Inspection(UNSAFE, "it contains a path outside its own folder: " + outside[0], files, size)
-    blocked = [f for f in files if _ext(f) in BLOCKED_EXTS]
+    blocked = [f for f in files if _ext(f) in blocked_exts]
     if blocked:
         shown = ", ".join(blocked[:3]) + (" (+%d more)" % (len(blocked) - 3) if len(blocked) > 3 else "")
         return Inspection(UNSAFE, "it contains executable or script files: " + shown, files, size)
-    if not any(_ext(f) in local_fs.VIDEO_EXTS for f in files):
+    if not any(_ext(f) in (local_fs.VIDEO_EXTS if want_exts is None else want_exts) for f in files):
         return Inspection(SKIP, "it contains no video file", files, size)
     return Inspection(OK, None, files, size)
 

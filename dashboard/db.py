@@ -104,6 +104,39 @@ CREATE TABLE IF NOT EXISTS notification (
     read_at TEXT
 );
 
+-- The game fetcher (games.py): one row per wanted game, from GG Requestz's webhook or
+-- typed in on /games. Kept indefinitely (a household makes a handful a month).
+CREATE TABLE IF NOT EXISTS game_request (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source TEXT NOT NULL,
+    source_id TEXT,
+    title TEXT NOT NULL,
+    igdb_id TEXT,
+    platforms_json TEXT,
+    requested_by TEXT,
+    platform_slug TEXT,
+    status TEXT NOT NULL,
+    detail TEXT,
+    results_json TEXT,
+    searched_at TEXT,
+    release_title TEXT,
+    indexer TEXT,
+    client TEXT,
+    info_hash TEXT,
+    torrent_name TEXT,
+    size INTEGER,
+    progress REAL,
+    allow_many INTEGER NOT NULL DEFAULT 0,
+    imported_json TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    grabbed_at TEXT,
+    done_at TEXT,
+    cleaned_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS game_request_source
+    ON game_request(source, source_id) WHERE source_id IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS session (
     token TEXT PRIMARY KEY,
     jellyfin_user_id TEXT NOT NULL,

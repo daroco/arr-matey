@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from .config import Config
 from .snapshot import fetch_snapshot
 from . import state as state_mod
-from . import sweep
+from . import games, sweep
 
 log = logging.getLogger("dashboard.poller")
 
@@ -35,6 +35,7 @@ class Poller:
         self._tick = 0
         self._env_mtime = cfg.env_mtime()
         self._notify_task = None
+        self._games_task = None
         self.jobs = None   # set by main.create_app once the JobRunner exists
 
     async def poll_once(self):
@@ -80,6 +81,7 @@ class Poller:
 
         if fetch_notify:
             self._start_notify_sweep(snap)
+        self._start_games_tick()
 
         await asyncio.to_thread(state_mod.sweep_snapshot, self.db, snap)
         await asyncio.to_thread(self.db.prune, self.cfg.retention_days)
@@ -110,6 +112,20 @@ class Poller:
 
         self._notify_task = asyncio.create_task(run())
 
+    def _start_games_tick(self):
+        # The game fetcher's import step can copy a multi-gigabyte disc image over NFS,
+        # so it runs beside the poll loop, never inside it, and never twice at once.
+        if self._games_task is not None and not self._games_task.done():
+            return
+
+        async def run():
+            try:
+                await asyncio.to_thread(games.tick, self.cfg, self.db)
+            except Exception:
+                log.exception("game fetcher tick failed")
+
+        self._games_task = asyncio.create_task(run())
+
     async def run_forever(self):
         while True:
             try:
@@ -130,6 +146,8 @@ class Poller:
                 await self._task
             except asyncio.CancelledError:
                 pass
+        if self._games_task:
+            self._games_task.cancel()
         if self._notify_task:
             self._notify_task.cancel()
             try:

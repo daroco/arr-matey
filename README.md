@@ -1275,6 +1275,46 @@ profile (`ggrequestz`, `ggrequestz-db`, `ggrequestz-redis`), `.env` keys `GGREQU
   weekly; keep it that way before making it public.
 - Backup: `docker exec ggrequestz-db pg_dump -U ggrequestz ggrequestz > ggrequestz.sql`.
 
+### Fetching games (the dashboard's Games page)
+
+GG Requestz's webhook (`GGREQUESTZ_WEBHOOK_URL`) points at the dashboard
+(`http://dashboard:8099/hooks/game-request?key=<GAMES_HOOK_KEY>`), and `dashboard/games.py`
+does the rest:
+
+1. **Search.** The moment a request arrives it searches every Prowlarr indexer (Console,
+   PC and Other categories only) and ranks the results for the requested platform, then
+   sends one push ("Game request: X, 9 results, top: ...") that opens `/games`.
+2. **Pick.** On `/games` (Jellyfin admins only) each result shows size, seeders, indexer
+   and warnings: *for another platform*, *PC or other system*, *collection*, *bundles an
+   emulator*, *hack, translation or beta*, *big for one game*, *no seeders*. Nothing is
+   downloaded until someone taps **Get**. You can also search for a game there yourself.
+3. **Download.** The release goes to the same seedbox client Sonarr/Radarr would use for
+   that indexer: the private tracker to qBittorrent (`RATIO_CATEGORY`, with
+   `PRIVATE_TRACKER_SEED_*` applied to the torrent), everything else to Transmission.
+   Both land in folders `rclone-sync.py` already mirrors home.
+4. **Import.** Once the download has finished *and* synced, the poller checks it and
+   copies the ROM(s) into `${ROMS_ROOT}/roms/<platform>/`, asks RomM to scan that platform
+   (`ROMM_API_TOKEN`, a Client API Token with `tasks.run`), and pushes "Ready in RomM".
+   A game made of several files (`.cue` + `.bin`s) gets its own folder.
+5. **Cleanup.** When the seedbox client stops the torrent at its seed target, the
+   dashboard removes it with its data. `seedbox-cleanup.py` only removes what
+   Sonarr/Radarr imported, so it never touches these.
+
+What an import refuses or stops for:
+
+- **Refused, never copied:** anything executable or script-like anywhere in the download
+  (the "ROMs + emulator" packs), links, and archives whose listing shows the same or a
+  path outside the archive. Disc images (`.iso`, `.img`) are allowed here, unlike in
+  video extraction, because that is what a disc-based console game is.
+- **Needs a look:** more than six ROM files (a collection; **Import them all** overrides),
+  no ROM for the chosen platform in it, a RAR-packed release, or a different file of the
+  same name already in the library.
+
+Only `DOWNLOAD_MODE=seedbox` is supported. The webhook path is closed on both Caddy routes
+for stats (the webhook travels container to container), and the key is checked as well.
+On the Linux PC the ROM library is an NFS mount, which delivers no inotify events, so
+`compose.pc.yml` turns RomM's filesystem watcher off and its nightly scan back on.
+
 ---
 
 ## Push notifications: the self-hosted ntfy server (`ntfy.{$DOMAIN}`)

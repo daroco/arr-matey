@@ -6,6 +6,7 @@ without also binding a port.
 """
 
 import asyncio
+import hmac
 import json
 import logging
 import secrets
@@ -19,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 
-from . import correlate, rules, sweep
+from . import correlate, games, rules, sweep
 from . import state as state_mod
 from .actions import ACTIONS
 from .auth import COOKIE_NAME, AuthState, require_admin, require_session
@@ -279,6 +280,90 @@ def create_app():
             raise HTTPException(status_code=400)
         return await _stream_act(request, session["username"], "message", jellyfin_client.send_message,
                                  session_id, text)
+
+    # -----------------------------------------------------------------
+    # Games -- the game fetcher (games.py). Admin-only like every other action:
+    # these start real downloads. GG Requestz posts new requests to the hook, which
+    # carries its own secret instead of a session (it is a server, not a browser).
+    # -----------------------------------------------------------------
+
+    def _games_ctx(notice=None, notice_ok=True):
+        return {"rows": games.listing(db), "platforms": games.available_platforms(cfg),
+                "platform_names": {s: label for s, label in games.available_platforms(cfg)},
+                "notice": notice, "notice_ok": notice_ok,
+                "ready": bool(cfg.roms_dir) and cfg.download_mode == "seedbox"}
+
+    @app.get("/games", response_class=HTMLResponse)
+    async def games_page(request: Request, session=Depends(require_admin)):
+        return tpl("games.html", request, session=session, **_games_ctx())
+
+    @app.get("/partials/games", response_class=HTMLResponse)
+    async def partial_games(request: Request, session=Depends(require_admin)):
+        return tpl("partials/_games.html", request, **_games_ctx())
+
+    async def _games_do(request, fn, *args, done=None):
+        try:
+            await run_in_threadpool(fn, *args)
+            notice, ok = done, True
+        except KeyError:
+            raise HTTPException(status_code=404)
+        except ValueError as e:
+            notice, ok = f"Not done: {e}.", False
+        except Exception as e:   # one dead API must not 500 the page
+            log.warning(f"games: {fn.__name__} failed: {e}")
+            notice, ok = f"Failed: {e}", False
+        return tpl("partials/_games.html", request, **_games_ctx(notice, ok))
+
+    @app.post("/games/new", response_class=HTMLResponse)
+    async def games_new(request: Request, title: str = Form(...), platform: str = Form(""),
+                        session=Depends(require_admin)):
+        title = title.strip()
+        if not title or not games.valid_slug(cfg, platform):
+            return tpl("partials/_games.html", request, **_games_ctx("Give a title and a platform.", False))
+        rid = games.create(db, title, platform, requested_by=session["username"])
+        return await _games_do(request, games.search, cfg, db, rid, platform)
+
+    @app.post("/games/{rid}/search", response_class=HTMLResponse)
+    async def games_search(request: Request, rid: int, platform: str = Form(""), session=Depends(require_admin)):
+        if not games.valid_slug(cfg, platform):
+            return tpl("partials/_games.html", request, **_games_ctx("Pick a platform.", False))
+        return await _games_do(request, games.search, cfg, db, rid, platform)
+
+    @app.post("/games/{rid}/grab", response_class=HTMLResponse)
+    async def games_grab(request: Request, rid: int, guid: str = Form(...), session=Depends(require_admin)):
+        return await _games_do(request, games.grab, cfg, db, rid, guid, session["username"],
+                               done="Sent to the seedbox. It is copied into RomM once it has downloaded and synced.")
+
+    @app.post("/games/{rid}/allow-many", response_class=HTMLResponse)
+    async def games_allow_many(request: Request, rid: int, session=Depends(require_admin)):
+        r = games.get(db, rid)
+        if r is None or r["status"] != "needs_review" or not r["info_hash"]:
+            raise HTTPException(status_code=400)
+        games._update(db, rid, allow_many=1, status="grabbed", detail="Importing every ROM file")
+        return tpl("partials/_games.html", request, **_games_ctx("Will import every ROM file on the next check.", True))
+
+    @app.post("/games/{rid}/dismiss", response_class=HTMLResponse)
+    async def games_dismiss(request: Request, rid: int, session=Depends(require_admin)):
+        return await _games_do(request, games.dismiss, db, rid, done="Dismissed.")
+
+    @app.post("/hooks/game-request")
+    async def game_request_hook(request: Request):
+        key = request.query_params.get("key", "")
+        if not cfg.games_hook_key or not hmac.compare_digest(key.encode(), cfg.games_hook_key.encode()):
+            raise HTTPException(status_code=404)
+        try:
+            payload = await request.json()
+        except ValueError:
+            raise HTTPException(status_code=400)
+        if not isinstance(payload, dict) or payload.get("type") != "game_request":
+            return {"ok": True, "ignored": True}
+        have = [s for s, label in games.available_platforms(cfg) if not label.endswith("(new folder)")]
+        rid = await run_in_threadpool(games.from_webhook, db, payload, have)
+        if rid is None:
+            raise HTTPException(status_code=400)
+        asyncio.create_task(asyncio.to_thread(games.handle_new_request, cfg, db, rid))
+        log.info(f"games: request {rid} received from GG Requestz")
+        return {"ok": True, "id": rid}
 
     # -----------------------------------------------------------------
     # Single request trace

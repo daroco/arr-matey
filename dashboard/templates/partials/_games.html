@@ -1,0 +1,85 @@
+{% macro platform_select(selected) %}
+  <select name="platform" required>
+    <option value="" {% if not selected %}selected{% endif %} disabled>Platform&hellip;</option>
+    {% for slug, label in platforms %}
+      <option value="{{ slug }}" {% if slug == selected %}selected{% endif %}>{{ label }}</option>
+    {% endfor %}
+  </select>
+{% endmacro %}
+{% macro mb(n) %}{% if n >= 1073741824 %}{{ '%.1f'|format(n / 1073741824) }} GB{% else %}{{ '%.1f'|format(n / 1048576) }} MB{% endif %}{% endmacro %}
+
+{% if notice %}
+  <div class="diagnosis {{ 'ok' if notice_ok else 'error' }}"><div class="headline">{{ notice }}</div></div>
+{% endif %}
+{% if not ready %}
+  <div class="diagnosis error"><div class="headline">The game fetcher needs DOWNLOAD_MODE=seedbox and ROMS_ROOT set in .env.</div></div>
+{% endif %}
+
+<form class="game-new" hx-post="/games/new" hx-target="#games" hx-swap="innerHTML" hx-indicator="this">
+  <input type="text" name="title" maxlength="200" placeholder="Search for a game yourself" required>
+  {{ platform_select(None) }}
+  <button class="secondary" type="submit">Search</button>
+  <span class="htmx-indicator muted">searching&hellip;</span>
+</form>
+
+{% if not rows %}<p class="muted">No game requests yet.</p>{% endif %}
+{% for g in rows %}
+  <div class="stream-card game-card status-{{ g.status }}" id="g{{ g.id }}">
+    <div class="stream-title">{{ g.title }}
+      {% set badge = {'new': 'info', 'grabbed': 'warn', 'importing': 'warn', 'needs_review': 'err', 'failed': 'err',
+                      'done': 'ok', 'dismissed': 'muted'}[g.status] %}
+      <span class="badge badge-{{ badge }}">{{ {'new': 'pick a release', 'grabbed': 'downloading', 'importing': 'importing',
+        'needs_review': 'needs a look', 'failed': 'failed', 'done': 'in RomM', 'dismissed': 'dismissed'}[g.status] }}</span>
+    </div>
+    <div class="stream-line muted">
+      {% if g.requested_by %}{{ g.requested_by }} &middot; {% endif %}
+      {% if g.platforms %}asked for {{ g.platforms|join(', ') }} &middot; {% endif %}
+      {% if g.platform_slug %}into roms/{{ g.platform_slug }}/{% else %}no platform picked{% endif %}
+    </div>
+    {% if g.detail %}<div class="stream-line">{{ g.detail }}</div>{% endif %}
+
+    {% if g.status in ('grabbed', 'importing') %}
+      <div class="stream-line muted">{{ g.release_title }}</div>
+      <div class="stream-bar"><div style="width: {{ ((g.progress or 0) * 100)|round|int }}%"></div></div>
+    {% elif g.status == 'done' %}
+      <div class="stream-line muted">{{ g.release_title }}{% if g.cleaned_at %} &middot; removed from the seedbox{% else %} &middot; seeding{% endif %}</div>
+    {% endif %}
+
+    {% if g.status in ('new', 'needs_review', 'failed') %}
+      <div class="stream-controls">
+        <form hx-post="/games/{{ g.id }}/search" hx-target="#games" hx-swap="innerHTML" hx-indicator="this">
+          {{ platform_select(g.platform_slug) }}
+          <button class="secondary" type="submit">{{ 'Search again' if g.searched_at else 'Search' }}</button>
+          <span class="htmx-indicator muted">searching&hellip;</span>
+        </form>
+        {% if g.status == 'needs_review' and g.info_hash and 'collection' in (g.detail or '') %}
+          <button class="secondary" hx-post="/games/{{ g.id }}/allow-many" hx-target="#games" hx-swap="innerHTML"
+                  hx-confirm="Copy every ROM file in this download into roms/{{ g.platform_slug }}/?">Import them all</button>
+        {% endif %}
+        <button class="secondary" hx-post="/games/{{ g.id }}/dismiss" hx-target="#games" hx-swap="innerHTML">Dismiss</button>
+      </div>
+      {% if g.results %}
+        <table class="game-results">
+          {% for r in g.results %}
+            <tr>
+              <td>
+                <div>{{ r.title }}</div>
+                <div class="muted">{{ mb(r.size) }} &middot; {{ r.seeders if r.seeders is not none else '?' }} seeders &middot; {{ r.indexer }}
+                  {% for f in r.flags %}<span class="badge badge-warn">{{ f }}</span>{% endfor %}
+                  {% if loop.first and not r.flags and r.score >= 40 %}<span class="badge badge-ok">best match</span>{% endif %}
+                </div>
+              </td>
+              <td class="game-grab">
+                <form hx-post="/games/{{ g.id }}/grab" hx-target="#games" hx-swap="innerHTML"
+                      hx-confirm="Download {{ r.title }} for {{ platform_names.get(g.platform_slug, 'the picked platform') }}?">
+                  <input type="hidden" name="guid" value="{{ r.guid }}">
+                  <button type="submit" {% if not g.platform_slug %}disabled title="Pick a platform and search again"{% endif %}>Get</button>
+                </form>
+              </td>
+            </tr>
+          {% endfor %}
+        </table>
+      {% endif %}
+    {% endif %}
+  </div>
+{% endfor %}

@@ -74,6 +74,47 @@ class QbittorrentClient:
             raise SourceError("qbittorrent", f"login rejected: {r.text[:100]}")
         self._logged_in = True
 
+    # --- used by the game fetcher (dashboard/games.py) ---
+
+    def _call(self, method, path, **kwargs):
+        try:
+            self._ensure_local_login()
+            r = self._session.request(method, f"{self.base}/api/v2/{path}", timeout=30, **kwargs)
+            r.raise_for_status()
+            return r
+        except requests.RequestException as e:
+            raise SourceError("qbittorrent", e) from e
+
+    def default_save_path(self):
+        return self._call("GET", "app/preferences").json()["save_path"].rstrip("/")
+
+    def add(self, kind, payload, category, save_path, ratio_limit=None, seeding_time_limit=None, tags="games"):
+        """Add with an explicit save path (automatic torrent management off), so the
+        download lands in the folder rclone-sync.py mirrors whatever the category's own
+        settings say. Share limits are set per torrent the way Sonarr/Radarr do for the
+        private tracker (provision.py's seedCriteria)."""
+        data = {"category": category, "savepath": save_path, "autoTMM": "false", "tags": tags}
+        if ratio_limit is not None:
+            data["ratioLimit"] = str(ratio_limit)
+        if seeding_time_limit is not None:
+            data["seedingTimeLimit"] = str(seeding_time_limit)
+        if kind == "torrent":
+            r = self._call("POST", "torrents/add", data=data,
+                           files={"torrents": ("game.torrent", payload, "application/x-bittorrent")})
+        else:
+            data["urls"] = payload
+            r = self._call("POST", "torrents/add", data=data)
+        if r.text.strip() not in ("Ok.", ""):
+            raise SourceError("qbittorrent", f"add refused: {r.text[:100]}")
+
+    def get(self, info_hash):
+        found = self._call("GET", "torrents/info", params={"hashes": info_hash}).json()
+        return found[0] if found else None
+
+    def remove(self, info_hash, delete_data=True):
+        self._call("POST", "torrents/delete", data={"hashes": info_hash,
+                                                   "deleteFiles": "true" if delete_data else "false"})
+
     def torrents(self, category=None):
         try:
             self._ensure_local_login()

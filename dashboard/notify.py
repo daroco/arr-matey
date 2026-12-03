@@ -13,12 +13,15 @@ import requests
 log = logging.getLogger("dashboard.notify")
 
 
-def notify_ntfy(server, topic, title, message, token=""):
+def notify_ntfy(server, topic, title, message, token="", click=None):
     if not topic:
         return
+    body = {"topic": topic, "title": title, "message": message}
+    if click:
+        body["click"] = click   # tapping the push opens this URL
     try:
         r = requests.post(
-            server, json={"topic": topic, "title": title, "message": message},
+            server, json=body,
             headers={"Authorization": f"Bearer {token}"} if token else None, timeout=10,
         )
         if not r.ok:

@@ -40,6 +40,14 @@ services:
       - NVIDIA_VISIBLE_DEVICES=all
       - NVIDIA_DRIVER_CAPABILITIES=all
 
+  # The ROM library is an NFS mount here, and NFS delivers no inotify events, so the
+  # filesystem watcher compose.nas.yml turns on never fires. The game fetcher asks RomM
+  # to scan whatever it adds; the nightly crawl catches anything copied in by hand.
+  romm:
+    environment:
+      - ENABLE_SCHEDULED_RESCAN=true
+      - ENABLE_RESCAN_ON_FILESYSTEM_CHANGE=false
+
   pihole:
     # Still on the desktop for now; opt in with COMPOSE_PROFILES=pihole.
     profiles:

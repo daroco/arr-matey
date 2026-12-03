@@ -133,6 +133,22 @@ class Config:
         # Bearer token for the self-hosted ntfy (deny-all by default); blank = anonymous
         self.ntfy_token = env.get("NTFY_TOKEN", "")
 
+        # Game fetcher (dashboard/games.py). ROMS_ROOT is RomM's library (roms/<slug>/
+        # under it); ROMM_API_TOKEN needs the tasks.run scope so a copied game can be
+        # scanned in at once; GAMES_HOOK_KEY is the secret GG Requestz's webhook URL
+        # carries. The private tracker's seed rules are the same ones provision.py hands
+        # Sonarr/Radarr, applied here per torrent.
+        roms_root = env.get("ROMS_ROOT", "")
+        self.roms_dir = Path(roms_root) / "roms" if roms_root else None
+        self.romm_base = env.get("ROMM_BASE_URL") or "http://localhost:8085"
+        self.romm_token = env.get("ROMM_API_TOKEN", "")
+        self.games_hook_key = env.get("GAMES_HOOK_KEY", "")
+        self.private_tracker_name = env.get("PRIVATE_TRACKER_NAME", "")
+        self.private_seed_ratio = float(env.get("PRIVATE_TRACKER_SEED_RATIO") or 1.0)
+        self.private_seed_minutes = int(env.get("PRIVATE_TRACKER_SEED_TIME_MINUTES") or 0)
+        domain = env.get("DOMAIN", "")
+        self.public_url = (env.get("DASHBOARD_PUBLIC_URL") or (f"https://stats.{domain}" if domain else "")).rstrip("/")
+
         self.dashboard_config_dir = config_root / "dashboard"
         self.dashboard_config_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.dashboard_config_dir / "dashboard.db"

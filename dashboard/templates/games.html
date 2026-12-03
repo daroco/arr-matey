@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Games{% endblock %}
+{% block content %}
+  <p><a href="/">&larr; all requests</a></p>
+  <h2>Games</h2>
+  <p class="muted">Requests from GG Requestz land here with search results ready. Pick one and it downloads on the
+    seedbox, syncs home, gets checked, and is copied into RomM's library.</p>
+  <script>
+    // The 15 s refresh replaces the list; hold it while a form field is in use.
+    function gamesBusy() {
+      return Array.prototype.some.call(document.querySelectorAll('#games input[type=text], #games select'),
+        function (i) { return i === document.activeElement || (i.type === 'text' && i.value); });
+    }
+  </script>
+  <div id="games" hx-get="/partials/games" hx-trigger="every 15s [!gamesBusy()]" hx-swap="innerHTML">
+    {% include "partials/_games.html" %}
+  </div>
+{% endblock %}

@@ -191,6 +191,10 @@ https://watch.{$DOMAIN} {
 # (compose.nas.yml sets it to dashboard:8099); the inline default keeps a bare
 # `caddy adapt --env-file .env` validation run working with the var unset.
 http://stats.{$DOMAIN} {
+	# The game fetcher's webhook (GG Requestz -> dashboard) travels container to container
+	# and never through Caddy; nothing outside has any business there.
+	@hooks path /hooks/*
+	respond @hooks 404
 	reverse_proxy {$DASHBOARD_UPSTREAM:host.docker.internal:8099}
 }
 
@@ -199,6 +203,10 @@ http://stats.{$DOMAIN} {
 # traces, only Jellyfin admins can run fix actions -- so exposing it publicly hands
 # out no more access than Jellyfin/Seerr already do.
 https://stats.{$DOMAIN} {
+	# The game fetcher's webhook (GG Requestz -> dashboard) travels container to container
+	# and never through Caddy; nothing outside has any business there.
+	@hooks path /hooks/*
+	respond @hooks 404
 	import brb
 	# Same rate-limit shape as watch.{$DOMAIN}/{$DOMAIN} above, including
 	# the `not remote_ip private_ranges` guard -- without it, every LAN device
