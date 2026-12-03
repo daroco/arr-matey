@@ -22,7 +22,9 @@ than the native Windows layout did — a real gotcha if this ever needs redoing)
 (`wolveix/satisfactory-server`), a game server added the same way as everything else
 here but exposed a completely different way — see "Non-HTTP services" below — and
 **`romm`** + **`romm-db`** (RomM, a retro game library at `games.<domain>`), an HTTP app
-on the normal Caddy route with a few deliberate deviations from house style, see below.
+on the normal Caddy route with a few deliberate deviations from house style, see below;
+`ggrequestz` (+ `-db`, `-redis`) is a LAN-only game-request app for RomM on the same
+`romm` profile (README "Game requests: GG Requestz").
 
 Mostly infrastructure config (`compose.yaml`, `Caddyfile`, `.env`) plus standalone Python
 automation scripts in `scripts/`, plus one real application: `dashboard/`, a FastAPI app

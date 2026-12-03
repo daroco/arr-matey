@@ -1249,6 +1249,32 @@ IGDB/SteamGridDB/RetroAchievements/ScreenScraper are optional keys in `.env`, bl
 - Host port is `8085`, not RomM's default `8080` — local-mode qBittorrent owns 8080.
 - `romm-db` is never published to the host; `romm` reaches it container-to-container.
 
+### Game requests: GG Requestz
+
+[GG Requestz](https://github.com/XTREEMMAK/ggrequestz) is the games-side Seerr: people
+search IGDB, request a title, and each game is cross-checked against RomM ("Available").
+It fetches nothing; a request is a note to the admin. Three services on the `romm`
+profile (`ggrequestz`, `ggrequestz-db`, `ggrequestz-redis`), `.env` keys `GGREQUESTZ_*`.
+
+- **LAN-only for now**: `GGREQUESTZ_URL` (the host's IP, port `GGREQUESTZ_PORT`), no Caddy
+  route. That URL must be exactly what people type: it is the app's `ORIGIN`, and form
+  posts from any other address are refused. Going public later means a Caddy block, a
+  DNS record and changing `GGREQUESTZ_URL` to the `https://` hostname.
+- **Accounts are its own**, not Jellyfin's (it speaks OIDC only). The first visit to
+  `/setup` creates the admin; self-registration is off, the admin adds users.
+- **RomM cross-check** needs `GGREQUESTZ_ROMM_TOKEN`: a RomM Client API Token with the
+  `roms.read` scope (RomM > profile > API tokens). Without it the app works, minus
+  "Available".
+- **Notifications**: `GGREQUESTZ_WEBHOOK_URL` is an ntfy templated publish URL
+  (`http://ntfy:8086/<topic>?tpl=1&t={{.title}}&m={{.message}}&auth=...`, `auth` being
+  `base64url("Bearer <token>")` without padding). The app posts only when a request is
+  *approved*, so turn on **Settings > auto-approve** if every request should push;
+  admins' own requests always approve.
+- It has had serious security fixes (an auth bypass in 1.2.3, two critical issues in
+  1.5.1). The image is major-pinned (`:1`) so `update-images.py` takes point releases
+  weekly; keep it that way before making it public.
+- Backup: `docker exec ggrequestz-db pg_dump -U ggrequestz ggrequestz > ggrequestz.sql`.
+
 ---
 
 ## Push notifications: the self-hosted ntfy server (`ntfy.{$DOMAIN}`)
