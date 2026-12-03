@@ -5,22 +5,26 @@ starts uvicorn -- kept separate so tests (or a future CLI) can import create_app
 without also binding a port.
 """
 
+import asyncio
 import json
 import logging
 import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.concurrency import run_in_threadpool
 
 from . import correlate, rules, sweep
 from . import state as state_mod
 from .actions import ACTIONS
 from .auth import COOKIE_NAME, AuthState, require_admin, require_session
 from .clients import local_fs
+from .clients import jellyfin as jellyfin_client
 from .clients.jellyfin import JellyfinAuthError
 from .config import Config
 from .db import Database
@@ -57,10 +61,12 @@ def _get_or_create_secret(cfg):
 
 def create_app():
     cfg = Config()
+    state_mod.set_reopen_window(cfg.renotify_hours)
     db = Database(str(cfg.db_path))
     auth = AuthState(db, cfg, _get_or_create_secret(cfg))
     poller = Poller(db, cfg)
     jobs = JobRunner(db, cfg)
+    poller.jobs = jobs   # the notification sweep starts automatic fix actions through it
 
     @asynccontextmanager
     async def lifespan(app):
@@ -79,6 +85,20 @@ def create_app():
     app.state.jobs = jobs
     app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
 
+    @app.middleware("http")
+    async def same_origin_writes(request: Request, call_next):
+        # Every state-changing route here is a POST made by this app's own pages. A
+        # browser says where a POST came from (Origin); if that is not this very host,
+        # the request was forged from another site -- including a sibling hostname on
+        # the same domain, which the cookie's SameSite=Lax does not stop. Requests with
+        # no Origin (curl, scripts) carry no browser cookie jar to abuse and pass.
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            origin = request.headers.get("origin")
+            if origin is not None and urlsplit(origin).netloc.lower() != request.headers.get("host", "").lower():
+                log.warning(f"refused cross-origin {request.method} {request.url.path} from {origin}")
+                return PlainTextResponse("Cross-origin request refused.", status_code=403)
+        return await call_next(request)
+
     def tpl(name, request, **ctx):
         return templates.TemplateResponse(name, {"request": request, "cfg": cfg, **ctx})
 
@@ -93,11 +113,16 @@ def create_app():
     @app.post("/login")
     async def login_submit(request: Request, username: str = Form(...), password: str = Form(...)):
         try:
-            cookie_value = auth.login(username, password)
+            cookie_value = await run_in_threadpool(auth.login, username, password)
         except JellyfinAuthError:
             return tpl("login.html", request, error="Invalid username or password.")
         resp = RedirectResponse(url="/", status_code=303)
-        resp.set_cookie(COOKIE_NAME, cookie_value, httponly=True, samesite="lax", max_age=14 * 86400)
+        # Secure whenever the visitor came in over HTTPS (Caddy says so in
+        # X-Forwarded-Proto), so the cookie is never sent in clear text afterwards. The
+        # LAN-only plain-HTTP route still gets a working, non-Secure cookie.
+        https = request.headers.get("x-forwarded-proto", request.url.scheme).split(",")[0].strip() == "https"
+        resp.set_cookie(COOKIE_NAME, cookie_value, httponly=True, samesite="lax", secure=https,
+                        max_age=14 * 86400)
         return resp
 
     @app.post("/logout")
@@ -190,6 +215,70 @@ def create_app():
         series_gaps, movie_gaps = correlate.build_library_gaps(snap) if snap else ([], [])
         return tpl("library.html", request, series_gaps=series_gaps, movie_gaps=movie_gaps,
                    session=session, actions=ACTIONS)
+
+    # -----------------------------------------------------------------
+    # Now playing -- who is watching what on Jellyfin, and whether each stream is
+    # direct play, a remux or a transcode. Admin-only, page and partial both: it
+    # names other household members and what they watch, which a regular account
+    # has no business seeing. Fetched live per view (one cheap /Sessions call), not
+    # part of the poller's Snapshot -- nothing else needs it and nobody should be
+    # polling Jellyfin for it while the page is closed.
+    # -----------------------------------------------------------------
+
+    async def _streams_ctx(notice=None, notice_ok=True):
+        ctx = await _streams_fetch()
+        ctx.update({"notice": notice, "notice_ok": notice_ok})
+        return ctx
+
+    async def _streams_fetch():
+        if not cfg.jellyfin_api_key:
+            return {"streams": [], "error": "JELLYFIN_API_KEY is not set in .env."}
+        try:
+            streams = await run_in_threadpool(
+                jellyfin_client.now_playing, cfg.jellyfin_base, cfg.jellyfin_api_key)
+            return {"streams": streams, "error": None}
+        except Exception as e:   # one dead API must not 500 the page
+            log.warning(f"streams: {e}")
+            return {"streams": [], "error": f"Can't reach Jellyfin ({type(e).__name__})."}
+
+    @app.get("/streams", response_class=HTMLResponse)
+    async def streams_page(request: Request, session=Depends(require_admin)):
+        return tpl("streams.html", request, session=session, **(await _streams_ctx()))
+
+    @app.get("/partials/streams", response_class=HTMLResponse)
+    async def partial_streams(request: Request, session=Depends(require_admin)):
+        return tpl("partials/_streams.html", request, **(await _streams_ctx()))
+
+    # Remote control, same admin gate. These act on someone else's screen, so every
+    # one is logged with who did it. The session id and command are validated in the
+    # client (they end up in a URL).
+
+    async def _stream_act(request, who, what, fn, *args):
+        try:
+            await run_in_threadpool(fn, cfg.jellyfin_base, cfg.jellyfin_api_key, *args)
+            log.info(f"streams: {who} -> {what}")
+            notice, ok = f"Sent: {what}.", True
+            await asyncio.sleep(1)   # let Jellyfin hear back from the client before re-reading
+        except ValueError:
+            raise HTTPException(status_code=400)
+        except Exception as e:
+            log.warning(f"streams: {who} -> {what} failed: {e}")
+            notice, ok = f"Could not send {what} ({type(e).__name__}). The device may not accept remote control.", False
+        return tpl("partials/_streams.html", request, **(await _streams_ctx(notice, ok)))
+
+    @app.post("/streams/{session_id}/playstate/{command}", response_class=HTMLResponse)
+    async def stream_playstate(request: Request, session_id: str, command: str, session=Depends(require_admin)):
+        return await _stream_act(request, session["username"], command.lower(),
+                                 jellyfin_client.playstate, session_id, command)
+
+    @app.post("/streams/{session_id}/message", response_class=HTMLResponse)
+    async def stream_message(request: Request, session_id: str, text: str = Form(...),
+                             session=Depends(require_admin)):
+        text = text.strip()[:300]
+        if not text:
+            raise HTTPException(status_code=400)
+        return await _stream_act(request, session["username"], "message", jellyfin_client.send_message,
+                                 session_id, text)
 
     # -----------------------------------------------------------------
     # Single request trace

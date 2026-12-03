@@ -62,6 +62,9 @@ MEDIA_ROOT = Path(_env["MEDIA_ROOT"])
 CONFIG_ROOT = Path(_env["CONFIG_ROOT"])
 NTFY_SERVER = _env.get("NTFY_SERVER", "https://ntfy.sh")
 NTFY_TOPIC = _env.get("NTFY_TOPIC", "")
+# Bearer token for the self-hosted ntfy (deny-all access by default); blank for
+# a server that allows anonymous publishing, e.g. public ntfy.sh.
+NTFY_TOKEN = _env.get("NTFY_TOKEN", "")
 
 LOG_PATH = CONFIG_ROOT / "rclone-sync-wrapper.log"
 
@@ -85,6 +88,63 @@ SAMPLE_RE = re.compile(r"(?:^|[\\/.])sample(?:[\\/.]|$)", re.IGNORECASE)
 
 log = logging.getLogger("rclone-sync")
 
+# `rclone sync` is a mirror: anything in the local folder that is not on the seedbox gets
+# deleted. The dashboard unpacks RAR-packed downloads in place (dashboard/actions/
+# extract_actions.py), and the unpacked video exists only here -- so without help, a sync
+# that fires between "unpacked" and "Sonarr/Radarr finished importing" deletes the file
+# out from under the import (a large movie's cross-volume copy easily outlasts the
+# 15-minute schedule). So every video sitting next to a .rar is excluded from the mirror,
+# and so is the dashboard's _extracting/ work folder. An excluded file is one rclone will
+# never delete either, so tidy_extracted() does that part once the archive it came from is
+# gone (the torrent was removed from the seedbox and the mirror took the .rar away).
+EXTRACT_TMP_DIRNAME = "_extracting"
+GLOB_SPECIALS = re.compile(r"([\\*?\[\]{}])")
+
+
+def extracted_videos(local):
+    """Video files that sit beside a .rar, in each download folder and one level down
+    (the same two levels the dashboard looks for archives in)."""
+    root = Path(local)
+    out = []
+    if not root.is_dir():
+        return out
+    for top in root.iterdir():
+        if not top.is_dir() or top.name == EXTRACT_TMP_DIRNAME:
+            continue
+        for d in [top] + [x for x in top.iterdir() if x.is_dir()]:
+            names = [n for n in d.iterdir() if n.is_file()]
+            if any(n.suffix.lower() == ".rar" for n in names):
+                out += [n for n in names if n.suffix.lower() in VIDEO_EXTENSIONS]
+    return out
+
+
+def write_exclude_file(local, protected, path):
+    """rclone --exclude-from file: the work folder plus one anchored, glob-escaped line
+    per protected file."""
+    lines = [f"/{EXTRACT_TMP_DIRNAME}/**"]
+    for f in protected:
+        rel = f.relative_to(local).as_posix()
+        lines.append("/" + GLOB_SPECIALS.sub(r"\\\1", rel))
+    Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def tidy_extracted(local, protected):
+    """After a successful sync: a protected video whose folder no longer holds any .rar
+    has outlived its download, so remove it and any folder that leaves empty."""
+    root = Path(local)
+    for f in protected:
+        try:
+            if not f.exists() or any(n.suffix.lower() == ".rar" for n in f.parent.iterdir()):
+                continue
+            f.unlink()
+            log.info(f"removed leftover extracted file: {f}")
+            d = f.parent
+            while d != root and root in d.parents and not any(d.iterdir()):
+                d.rmdir()
+                d = d.parent
+        except OSError as e:   # a stalled mount must not turn into a wrong deletion
+            log.warning(f"could not tidy {f}: {e}")
+
 
 def notify_ntfy(title, message):
     if not NTFY_TOPIC:
@@ -93,6 +153,7 @@ def notify_ntfy(title, message):
         r = requests.post(
             NTFY_SERVER,
             json={"topic": NTFY_TOPIC, "title": title, "message": message},
+            headers={"Authorization": f"Bearer {NTFY_TOKEN}"} if NTFY_TOKEN else None,
             timeout=10,
         )
         if not r.ok:
@@ -160,8 +221,12 @@ def main():
     for remote, local, rclone_log_file in SYNCS:
         offset = Path(rclone_log_file).stat().st_size if Path(rclone_log_file).exists() else 0
         pending = defaultdict(list)
+        protected = extracted_videos(local)
+        exclude_file = str(Path(rclone_log_file).with_suffix(".exclude"))
+        write_exclude_file(local, protected, exclude_file)
         proc = subprocess.Popen(
             [str(RCLONE), "sync", remote, local, "--min-age", "30s",
+             "--exclude-from", exclude_file,
              "--log-file", rclone_log_file, "--log-level", "INFO"],
             # CREATE_NO_WINDOW only exists on Windows (suppresses the console flash
             # from launching a console app under Task Scheduler); Linux's cron/systemd
@@ -176,6 +241,7 @@ def main():
         flush_pending(pending)
         if proc.returncode == 0:
             log.info(f"sync OK: {remote} -> {local}")
+            tidy_extracted(local, protected)
         else:
             failures += 1
             log.error(f"sync FAILED (exit {proc.returncode}): {remote} -> {local} -- see {rclone_log_file}")

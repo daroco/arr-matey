@@ -123,3 +123,18 @@ pre.log { background: #0d0f12; padding: 0.75rem; border-radius: 4px; max-height:
 .error { color: var(--err); margin-bottom: 0.75rem; }
 .muted { color: var(--muted); }
 .evidence { font-size: 0.78rem; color: var(--muted); margin-top: 0.25rem; }
+
+/* /streams (admin-only "now playing") */
+.stream-card { background: var(--panel); border: 1px solid var(--border); border-left: 3px solid var(--ok); border-radius: 8px; padding: 0.8rem 0.9rem; margin: 0.75rem 0; max-width: 720px; }
+.stream-card.remux { border-left-color: var(--warn); }
+.stream-card.transcode { border-left-color: var(--err); }
+.stream-card.paused { opacity: 0.75; }
+.stream-title { font-weight: 700; }
+.stream-title .sub { font-weight: 400; color: var(--muted); }
+.stream-line { font-size: 0.85rem; margin-top: 0.3rem; }
+.stream-bar { height: 6px; background: var(--border); border-radius: 3px; overflow: hidden; margin-top: 0.6rem; }
+.stream-bar > div { height: 100%; background: var(--accent); }
+.stream-controls { display: flex; gap: 0.4rem; flex-wrap: wrap; align-items: center; margin-top: 0.7rem; }
+.stream-controls form { margin: 0; display: flex; gap: 0.4rem; flex: 1 1 240px; }
+.stream-controls input[type=text] { flex: 1; min-width: 0; background: transparent; border: 1px solid var(--border); color: var(--text); padding: 0.35rem 0.6rem; border-radius: 4px; }
+button.danger { background: transparent; color: var(--err); border: 1px solid var(--err); }

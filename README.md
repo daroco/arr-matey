@@ -33,6 +33,23 @@ since a version mismatch against an existing library's on-disk layout is a real,
 edge if you're ever migrating an existing native install's data into this stack (see the
 `jellyfin` service's own comment).
 
+**Bumping the Jellyfin version** (the pin is in `compose.yaml`; the service comment says
+why each bump happened): check nobody is watching (`/Sessions?activeWithinSeconds=600`
+with the API key, or `docker logs jellyfin` for `SessionManager` activity), stop the
+container, back up the database folder, then pull and start the new image and watch the
+first boot — point releases run EF migrations and one-off "migration routines" on
+startup, and a failed routine crash-loops the container instead of serving:
+
+```bash
+sudo docker stop jellyfin
+sudo cp -a "$CONFIG_ROOT/jellyfin/data/data" "$CONFIG_ROOT/jellyfin/data/data.bak-$(date +%F)"
+git pull && sudo docker compose pull jellyfin && sudo docker compose up -d jellyfin
+sudo docker logs -f jellyfin        # wait for "Startup complete"; Ctrl-C
+```
+
+Roll back by restoring that folder over `data/` and re-pinning the old tag — the DB
+schema moves forward on upgrade and the old binary won't open the newer schema.
+
 Built for Windows + Docker Desktop, with host paths on a `D:` drive. Adjust paths if your
 setup differs.
 
@@ -178,6 +195,37 @@ policy) live on the download client itself, not here — section 9 for `seedbox`
 Local mode section (after section 9) for `local` mode.
 
 ---
+
+### Steering grabs toward direct-play formats
+
+`provision.py` also installs four **custom formats** in both apps
+(`configure_playback_custom_formats`) and scores them on every quality profile:
+
+| Custom format | Score | Why |
+|---|---|---|
+| Prefer - H.264 | +50 | what every client in the house direct-plays, so it wins when both exist |
+| Avoid - HEVC/x265 | 0 | allowed: the GPU transcodes it for clients that can't play it |
+| Avoid - 10-bit/HDR/DV | 0 | allowed: tone-mapping runs on the GPU |
+| Avoid - AV1 | -1000 | no card before the RTX 30 series decodes it, so every transcode lands on the CPU |
+
+With `minFormatScore` at 0, AV1 is rejected outright rather than ranked lower. HEVC and
+10-bit/HDR are neutral: grabbed when that's what exists, never preferred over H.264. With
+`cutoffFormatScore` at 0 an existing HEVC file is *not* cutoff-unmet, so nothing is
+re-downloaded just to change codec. The quality cutoffs on the profiles are untouched by
+`provision.py`.
+
+Those are the scores for **`PLAYBACK_POLICY=gpu`** in `.env`: a host whose Jellyfin has a
+hardware transcoder (the Linux PC target). The default is **`PLAYBACK_POLICY=cpu`**, for a
+host that transcodes in software (Windows + Docker Desktop, or the NAS, where one 1080p
+software encode pegs all four cores): HEVC and 10-bit/HDR score `-1000` like AV1 and the
+cutoff score is `50`, which rejects those releases and replaces existing ones with H.264
+over time (Wanted → Cutoff Unmet is the live redownload list). The two formats keep their
+"Avoid" names either way, because renaming would orphan the ones already scored.
+
+**Operational note:** adding a custom format makes Sonarr rescore every episode file inside
+one SQLite transaction. On a 6,000-file library over SMR that held the database locked for
+minutes and every concurrent API call (including provision.py's next step) failed with
+`database is locked`. provision.py is idempotent, so just re-run it once Sonarr settles.
 
 ## 4. Wire the *arr apps together
 
@@ -340,7 +388,9 @@ an open port is the safer default. Downside: every device that wants access need
 Tailscale client installed, which rules out most TVs.
 
 **Port forward + real domain + Caddy TLS (what `watch.{$DOMAIN}` and `{$DOMAIN}`
-use).** Only Jellyfin and Seerr are exposed this way — the *arr apps
+use).** Only Jellyfin and Seerr are exposed this way — plus, built the exact same way
+and each behind its own login, the trace dashboard at `stats.{$DOMAIN}` (section 10) and
+RomM at `games.{$DOMAIN}` (its own section below) — the *arr apps
 are never forwarded, and the `lanonly` snippet in the `Caddyfile` blocks them at the app
 layer too as defense in depth (see below). Both public apps sit behind their own login
 (Jellyfin's own auth; Seerr's Jellyfin-backed or local login, see section 4's Seerr step),
@@ -410,7 +460,21 @@ Setup:
    as `scripts/rclone-sync.py`. Schedule it every few minutes the same way as the other
    scheduled scripts in this repo (Task Scheduler, `pythonw.exe "C:\path\to\repo\scripts\
    ddns-update.py"` — see section 9's rclone step for why `pythonw.exe`, not `python.exe`
-   or a raw `.exe`, is the action to use).
+   or a raw `.exe`, is the action to use). **If a system-wide VPN client is connected on
+   this machine**, every "what's my IP" check answers with the VPN's exit IP, and this
+   script would faithfully point every public hostname at it (this happened; every public
+   route returned Cloudflare `522` until the VPN was disconnected). The script now checks
+   the IPv4 default routes first and skips the run — records keep their last good value —
+   whenever a VPN-looking route is present, pushing one "DDNS paused" ntfy notification per
+   VPN session and a "DDNS resumed" one once it's gone. Disconnecting the VPN is still the
+   fix; the guard just stops the damage. **Failure pushes are rate-limited the same way**:
+   a single failed run is almost always a transient on Cloudflare's side (a `500` on one
+   record's read, seen 2026-10-15, with every record correct again five minutes later), so
+   the script counts consecutive failures in `${CONFIG_ROOT}/ddns-failures.count` and only
+   pushes "DDNS update FAILED" once two runs in a row have failed -- with the error
+   classified in the message (Cloudflare server error / token rejected / timeout / no
+   network) so the phone says whether it needs a human -- then one "DDNS recovered" push
+   after the next success. Everything is still in `ddns-update.log` every run.
 9. **Point Jellyfin's own Known Proxies / Published Server URLs at Caddy** — Dashboard →
    Networking, native Jellyfin install. Without **Known proxies** set to the address
    Caddy's requests actually arrive from, every remote session shows Caddy's IP instead of
@@ -426,8 +490,9 @@ Setup:
 the Caddyfile each apply it per-visitor: a generous general ceiling (300 req/min) that
 shouldn't affect real browsing/streaming, plus a tighter zone (10 req/min) scoped to each
 app's own login endpoint specifically (Jellyfin's `/Users/AuthenticateByName`; Seerr's
-`/api/v1/auth/*`, covering its Jellyfin-backed, local, and Plex login routes), to blunt
-credential-stuffing. Both zones on both blocks are keyed on `{client_ip}`, not
+`/api/v1/auth/*`, covering its Jellyfin-backed, local, and Plex login routes; RomM's
+`/api/login`, `/api/token` and password-reset paths on `https://games.{$DOMAIN}`; ntfy's
+`/v1/account*` on `https://ntfy.{$DOMAIN}`), to blunt credential-stuffing. Both zones on both blocks are keyed on `{client_ip}`, not
 `{remote_host}` — with Cloudflare proxying in front, every request's TCP peer is a
 Cloudflare edge IP, so keying on the raw peer would rate-limit everyone as if they were
 one visitor.
@@ -450,6 +515,11 @@ on. An IP-based allowlist (Caddy `remote_ip` matcher, or a Windows Firewall rule
 Desktop's networking turns out to mangle source IPs — check `docker logs caddy` for the
 real client IP on an external request before relying on either) is a planned fast-follow,
 not yet implemented.
+
+When a backend is down or restarting, the public hostnames don't show Caddy's bare
+`502`: the `(brb)` snippet in the `Caddyfile` catches `502`/`503`/`504` on those five
+blocks and serves a small "be right back" page (status `503`, `Retry-After: 60`, and a
+20-second auto-refresh, so a viewer's tab recovers on its own once the app is back).
 
 ---
 
@@ -584,7 +654,10 @@ doesn't care whether the request is for `/qbittorrent/...` or Transmission's `/r
 6. **Seeding policy, per client — this is the actual point of running two clients**:
    - qBittorrent (private tracker): ratio `PRIVATE_TRACKER_SEED_RATIO` **or**
      `PRIVATE_TRACKER_SEED_TIME_MINUTES`, whichever's sooner — check the tracker's
-     *actual* rule rather than assume the round-number defaults (`1` / `14400` minutes).
+     *actual* rule rather than assume the defaults (`1` / `20160` minutes). Leave
+     headroom over the tracker's minimum: a seed time set to *exactly* the minimum
+     (`14400` for a 240-hour rule) comes up short, because the tracker credits less
+     seeding time than the client counts, and every such torrent is flagged Hit & Run.
      `POST /qbittorrent/api/v2/app/setPreferences`: `max_ratio_enabled=true`,
      `max_ratio=<PRIVATE_TRACKER_SEED_RATIO>`, `max_seeding_time_enabled=true`,
      `max_seeding_time=<PRIVATE_TRACKER_SEED_TIME_MINUTES>`.
@@ -644,6 +717,11 @@ doesn't care whether the request is for `/qbittorrent/...` or Transmission's `/r
    `--min-age 30s` skips files still being written remotely; rclone also writes to a
    `.partial` temp name and renames atomically on completion, which independently
    guards against Sonarr/Radarr importing a half-copied file.
+   Because `rclone sync` is a mirror, it would also delete a video the dashboard has just
+   unpacked from a RAR (that file exists only locally) before Sonarr/Radarr finished
+   importing it. So each run excludes every video sitting beside a `.rar`, plus the
+   dashboard's `_extracting/` work folder, and removes such a video itself once its
+   archive is gone, which is when the torrent has left the seedbox.
    Optional: set `NTFY_TOPIC` (and `NTFY_SERVER` if self-hosting) to get a
    [ntfy.sh](https://ntfy.sh) push notification as *video* files finish syncing down —
    sidecars (nfo/srt/sfv) and anything under a `Sample` path/filename are logged but not
@@ -837,10 +915,34 @@ episode.
   auto-extracts; only a small sample (if any) is visible to the *arr apps, which
   correctly reject it as a Sample rather than the real episode/movie — looks like a dead
   end with no obvious cause unless you know to check staging by hand. Confirmed live
-  against two independent real cases (Scrubs S08, MythBusters S20E02). The fix button
+  against two independent real cases (Scrubs S08, MythBusters S20E02). The fix
   extracts every unextracted first-volume `.rar` it finds with 7-Zip, then triggers a
   Sonarr/Radarr rescan (`DownloadedEpisodesScan`/`DownloadedMoviesScan`) so the
-  newly-visible files get imported.
+  newly-visible files get imported. **The background sweep runs this fix by itself**
+  (`DASHBOARD_AUTO_EXTRACT`, on by default): no push, no button, just an "Extracted
+  automatically" line in the in-app notification list. A failed unpack is retried on
+  the next two sweeps, since the usual cause is rclone not having brought down every
+  volume yet; only a third failure pushes. The button is still there for doing it by
+  hand.
+  **Archives are inspected before anything is unpacked, and again afterwards.** If
+  7-Zip's listing shows an executable, script, installer, shortcut or disk image (`.exe`,
+  `.scr`, `.bat`, `.msi`, `.lnk`, `.iso`, ...), a symbolic or hard link, a path that
+  leaves its own folder, or a password, nothing from that release is extracted,
+  automatically or by button, and you get one "Archive blocked, not extracted" push
+  naming the file. What 7-Zip actually wrote is then checked a second time in the
+  `_extracting/` staging folder before any of it is moved to where Sonarr/Radarr look, so
+  a listing that lies does not get through. It's an extension tripwire for the obvious
+  fake release, not a virus scan, and not a sandbox: 7-Zip still runs inside the
+  dashboard container. A blocked release stays in staging until you remove it from the
+  seedbox client.
+  Three things are *not* a refusal: an archive with no video in it (a `Subs/` or
+  `Sample/` folder, a subtitle pack) is left alone while the rest of the release is
+  extracted; an archive 7-Zip cannot read yet (a volume still syncing, a stalled mount)
+  counts as an ordinary failed attempt and is retried; and too little free space for the
+  unpacked size fails the attempt before anything is written. After a successful unpack
+  the diagnosis stays quiet for two hours while the import runs; if the download is still
+  flagged after that, the unpack didn't fix it and the normal push goes out.
+  `python -m unittest discover -s tests` runs the checks for all of this.
 
 **Fix buttons** (each is preview-then-confirm — nothing mutates until you click confirm a
 second time): push Seerr's corrected root folder, retry a failed request, force a Prowlarr
@@ -850,6 +952,16 @@ unextracted RAR archives and import, or run `rclone-sync.py`/`seedbox-cleanup.py
 immediately instead of waiting for their schedule. The cleanup button's preview is
 literally that script's own `--dry-run` output — nothing to reimplement, it already makes
 the exact judgment call the preview needs.
+
+### Now playing (`/streams`, admins only)
+
+Who is watching what on Jellyfin right now: title, user and device, home or away, progress,
+and whether the stream is direct play, a remux or a transcode (with the codec, GPU or CPU,
+and Jellyfin's stated reason). Refreshes every 10 seconds. Each stream has Pause/Resume and Stop buttons where the player accepts them (some, like the Android app's native player, don't) and a box that pops a message on that screen, the same as Jellyfin's own dashboard. The page, its partial and the
+header link are restricted to Jellyfin administrators, since it shows other people's
+viewing. It needs `JELLYFIN_API_KEY` in `.env` (the same key `provision.py` uses) and is
+fetched only while the page is open. Host statistics are deliberately not here; that is
+`matey`'s job.
 
 ### Library completeness (`/library`)
 
@@ -879,20 +991,33 @@ after having cleared), it fires a push via ntfy — reusing the exact same `NTFY
 on your phone just starts receiving these too. A diagnosis still open on the next sweep
 does **not** re-notify; if it stops firing (fixed, or the underlying condition resolved)
 its record clears, so if the exact same problem shows up again later it's treated as new
-and notifies again rather than staying silently suppressed forever.
+and notifies again rather than staying silently suppressed forever — **unless it was
+cleared less than 24 hours ago**, in which case the old record is re-opened silently
+(`REOPEN_WINDOW_HOURS` in `state.py`). That window exists because some rules flap on
+their own inputs: the no-seeders rule reads the torrent's live seeder count, which on a
+dying swarm flickers between 0 and 1 from one poll to the next, and without the window
+every flicker back to 0 was a fresh push (23 for one torrent in two days, seen live).
+Clearing is also skipped entirely for any sweep in which a source failed to fetch or a
+request failed to trace — a rule going quiet because Sonarr timed out is not the
+condition resolving.
 
-Notifications are **grouped and batched by title, not sent one per diagnosis** — the
-exact same fix `scripts/rclone-sync.py` already applies to its own per-file notifications
-(see that script's `flush_pending`). A season pack spans several attempts (one per
-episode grab), each of which can independently trip the same rule — without batching, one
-real "this show is stuck" situation for a multi-episode season pack turned into a wall of
-near-duplicate pushes (confirmed live: 8 separate pushes for one title before this fix).
-Every diagnosis a rule returns is automatically eligible for this — nothing extra to wire
-up when adding a new rule, see `.claude/skills/dashboard-add-rule`.
+Notifications are **grouped and batched by category, not sent one per diagnosis**: one
+push per problem type per sweep, naming every title it hit — `No seeders (3)` /
+`Tires (x2); The Curse; Nathan for You`. This went through two rounds. The first grouped
+per title, the same fix `scripts/rclone-sync.py` applies to its own per-file
+notifications: a season pack spans several attempts, each of which can trip the same
+rule, and per-diagnosis pushing turned one stuck show into a wall of near-duplicates
+(confirmed live: 8 pushes for one title). That still left a sweep that found the same
+problem across six shows sending six identical-looking pushes, hence the transpose to
+per-category. A title with two different problems appears in both pushes; a title that
+tripped one rule across several attempts collapses to an `(xN)` suffix. Every diagnosis a
+rule returns is automatically eligible — nothing extra to wire up when adding a new rule,
+see `.claude/skills/dashboard-add-rule`.
 
 Every push is also mirrored in-app: the bell icon in the header (every page, via
 `/partials/notif-badge`) shows an unread count and links to `/notifications`, a full list
-of every batched notification ever sent, each linking back to the request it's about.
+of every batched notification ever sent. A row links back to its request when the
+category hit exactly one title; a multi-title row names them all in its message instead.
 Visiting the page clears the badge. This works independent of ntfy — leaving `NTFY_TOPIC`
 blank (a supported, real setup — see `.env.example`) still populates the in-app list, it
 just skips the actual push.
@@ -943,6 +1068,13 @@ no shared token, just the same household credentials working for both apps with 
 extra to manage. Any Jellyfin account can sign in and view traces; only accounts where
 Jellyfin reports `Policy.IsAdministrator: true` can see or run fix-action buttons, since
 those mutate real Sonarr/Radarr/Seerr config and this is now reachable from the internet.
+
+A session lasts 14 days, but its rights are not frozen at login: with `JELLYFIN_API_KEY`
+set, the dashboard re-asks Jellyfin about the account (at most once a minute), so an admin
+you demote loses the buttons within a minute and a disabled or deleted account is signed
+out. The session cookie is `HttpOnly`, `SameSite=Lax`, and `Secure` when you came in over
+HTTPS. Every state-changing request is a POST, and a POST whose `Origin` is any other
+site, including another hostname on the same domain, is refused with a 403.
 
 ### Setup
 
@@ -1002,6 +1134,184 @@ development, including two real bugs it caught and fixed: a fully-imported movie
 showing a false "import blocked" (Sonarr's queue can keep a stale entry for a downloadId
 that already completed) and a stage-track showing "unknown" instead of "done" for
 completed grabs whose torrent had already been cleaned up from the client.
+
+---
+
+## Satisfactory: an unrelated add-on game server
+
+Not part of the movie/TV pipeline at all — a `compose.yaml` service
+(`wolveix/satisfactory-server`) added the same way as everything else here, but with a
+genuinely different exposure story worth understanding before assuming it works like
+Jellyfin/Seerr do:
+
+**Caddy is not involved, at all.** This stack's Caddy build
+(`Dockerfile.caddy`) only has the `caddy-dns/cloudflare` and `mholt/caddy-ratelimit`
+plugins, and its `servers` block is pinned to `protocols h1 h2` — HTTP/HTTPS only.
+Satisfactory speaks raw UDP/TCP game traffic on port `7777` (both) plus TCP `8888` for
+its messaging/management API, which physically cannot pass through an HTTP-only
+reverse proxy. So instead of a Caddy site block and a Cloudflare-proxied DNS record,
+this needs:
+
+1. **A router port-forward** — TCP `7777`, UDP `7777`, and TCP `8888`, all pointed at
+   this machine's LAN IP. On a double-NAT setup (an ISP modem/router in front of a
+   second router), both hops need the forward, not just one.
+2. **Connect by raw WAN IP**, not a hostname — `curl -s https://api.ipify.org` gets the
+   current one. No DNS record, no `DDNS_RECORDS` entry; deliberately kept simple.
+
+**The real tradeoff to know**: unlike `watch`/`stats`/the apex hostname, a directly
+port-forwarded service has none of Cloudflare's WAF, rate limiting, or origin-IP-hiding
+in front of it — the game server is exactly as exposed as the port-forward makes it,
+nothing more.
+
+`${CONFIG_ROOT}/satisfactory` holds game files, saves, and backups (8GB+ on first run —
+the container downloads the dedicated server itself on startup unless `SKIPUPDATE=true`
+is set). `SATISFACTORY_MAXPLAYERS` in `.env` overrides the default player cap (`4`) if
+set.
+
+See the global `self-host-service` skill (`~/.claude/skills/`, not scoped to this repo)
+for the general version of the decision this section is a worked example of — HTTP
+service behind a reverse proxy vs. a raw port-forwarded one — for whatever gets added
+to this stack next.
+
+---
+
+## RomM: a retro game library (`games.{$DOMAIN}`)
+
+Also outside the movie/TV pipeline, but the *opposite* exposure story from Satisfactory:
+[RomM](https://romm.app) is a plain HTTP web app, so it takes the normal Caddy +
+Cloudflare path — `http://games.{$DOMAIN}` on the LAN (`lanonly`), `https://games.{$DOMAIN}`
+publicly with the same rate-limit shape as `watch`/`stats`/apex (login zone on RomM's
+`/api/login`, `/api/token` and password-reset paths). It's the fourth public hostname:
+its own proxied Cloudflare `A` record, a slot in `DDNS_RECORDS`, and a Pi-hole Local DNS
+record for the LAN name (section 5). RomM has its own accounts (admin/editor/viewer roles,
+invite links), so sharing with someone means creating them a RomM user — Jellyfin isn't
+involved. First visit shows RomM's own setup wizard (create the admin account) — do that
+before handing out the link, or the first visitor gets to.
+
+**Two containers** (`compose.yaml`): `romm` (`rommapp/romm:5`, major-pinned — it runs its
+own DB migrations on start, so minor bumps are safe to take implicitly, a major bump should
+be deliberate) and `romm-db` (`mariadb:11`). Redis is bundled inside the RomM image. The
+database lives in the `romm_db` named volume, **not** under `${CONFIG_ROOT}` like every
+other app here, on purpose: InnoDB on a Windows bind mount through Docker Desktop is a
+known corruption/perf trap and RomM's own docs say to use a volume. Config, saves/states
+(`assets/`) and scraped artwork (`resources/`) are normal `${CONFIG_ROOT}/romm/...` bind
+mounts. Backup = `assets/` + `config/` + a DB dump:
+
+```bash
+docker exec romm-db mariadb-dump --user=romm --password="$ROMM_DB_PASSWORD" \
+  --single-transaction --databases romm > romm-db-$(date +%F).sql
+```
+
+**Library layout** (`ROMS_ROOT` in `.env`, mounted as `/romm/library`):
+
+```
+<ROMS_ROOT>/roms/<platform-slug>/   game files, or one folder per multi-file game
+<ROMS_ROOT>/bios/<platform-slug>/   firmware, using the exact filenames the core expects
+```
+
+Slugs are RomM's own (`snes`, `gba`, `psx`, `genesis`, … — full list at
+https://docs.romm.app/latest/platforms/supported-platforms/). **The folder name has to
+be the slug exactly, lowercase** (`n64`, not `N64`) — or be mapped to one in
+`${CONFIG_ROOT}/romm/config/config.yml` under `system.platforms`. The match is
+case-sensitive, and getting it wrong fails quietly: RomM still shows the platform under
+its proper name, but creates it as a *custom* platform with no IGDB/Hasheous/RA ids, so
+every ROM in it comes back "not identified" in a fraction of a second because no
+provider is ever asked. Seen live with an `N64` folder (297 clean No-Intro dumps, zero
+matches); `SELECT slug, igdb_id FROM platforms` in `romm-db` shows it at a glance — a
+NULL `igdb_id` on a mainstream console is this. The reference deployment maps its
+uppercase `GB`/`GBC`/`NES`/`N64` folders and its libretro-style `bios/` folders
+(`Nintendo - Game Boy Advance` etc.) there. Name new folders as lowercase slugs and
+none of this comes up — which also matters on a case-sensitive filesystem (the NAS). RomM checks for the lowercase `roms` folder literally; the
+reference `ROMS_ROOT` actually has `Roms/` on disk and works anyway because Docker
+Desktop's Windows bind mounts resolve paths case-insensitively (verified with a
+throwaway container, not assumed — don't "fix" the casing).
+
+**Adding games**: drop files into `roms/<slug>/`, then Library → Scan in the UI. On
+Windows the nightly rescan (`SCHEDULED_RESCAN_CRON`, 4am) also picks them up, and RomM's
+filesystem watcher is deliberately **off** there — it relies on inotify, which doesn't
+reliably cross the NTFS-into-Linux bind-mount boundary, the same reason Jellyfin's
+realtime monitor is only a backup on that host (CLAUDE.md). On the NAS it's the reverse
+(`compose.nas.yml`): Btrfs delivers inotify events, so the watcher is on and the nightly
+crawl is off — nothing periodic touches the drive. Hasheous (hash-based matching, no account) is always on;
+IGDB/SteamGridDB/RetroAchievements/ScreenScraper are optional keys in `.env`, blank = off.
+
+**Gotchas worth knowing before they bite:**
+
+- Cloudflare's free-tier proxy caps request bodies at 100 MB, so uploading big ROMs
+  through the *public* hostname's Upload button fails at the edge, not in RomM — use the
+  LAN hostname or just the folder. Downloads and in-browser play aren't capped.
+- In-browser play (EmulatorJS) needs HTTPS for PSP specifically (`SharedArrayBuffer`);
+  everything else works over the plain-HTTP LAN name too. Heavy cores (Saturn, Dreamcast,
+  PSP) are CPU-bound on the *player's* device, not this server.
+- `ROMM_SESSION_SECURE_COOKIE` stays at its default (off) — turning it on breaks login on
+  the plain-HTTP LAN name. `ROMM_BASE_URL` is the public URL so invite links and QR codes
+  point at the right place.
+- Host port is `8085`, not RomM's default `8080` — local-mode qBittorrent owns 8080.
+- `romm-db` is never published to the host; `romm` reaches it container-to-container.
+
+### Game requests: GG Requestz
+
+[GG Requestz](https://github.com/XTREEMMAK/ggrequestz) is the games-side Seerr: people
+search IGDB, request a title, and each game is cross-checked against RomM ("Available").
+It fetches nothing; a request is a note to the admin. Three services on the `romm`
+profile (`ggrequestz`, `ggrequestz-db`, `ggrequestz-redis`), `.env` keys `GGREQUESTZ_*`.
+
+- **LAN-only for now**: `GGREQUESTZ_URL` (the host's IP, port `GGREQUESTZ_PORT`), no Caddy
+  route. That URL must be exactly what people type: it is the app's `ORIGIN`, and form
+  posts from any other address are refused. Going public later means a Caddy block, a
+  DNS record and changing `GGREQUESTZ_URL` to the `https://` hostname.
+- **Accounts are its own**, not Jellyfin's (it speaks OIDC only). The first visit to
+  `/setup` creates the admin; self-registration is off, the admin adds users.
+- **RomM cross-check** needs `GGREQUESTZ_ROMM_TOKEN`: a RomM Client API Token with the
+  `roms.read` scope (RomM > profile > API tokens). Without it the app works, minus
+  "Available".
+- **Notifications**: `GGREQUESTZ_WEBHOOK_URL` is an ntfy templated publish URL
+  (`http://ntfy:8086/<topic>?tpl=1&t={{.title}}&m={{.message}}&auth=...`, `auth` being
+  `base64url("Bearer <token>")` without padding). The app posts only when a request is
+  *approved*, so turn on **Settings > auto-approve** if every request should push;
+  admins' own requests always approve.
+- It has had serious security fixes (an auth bypass in 1.2.3, two critical issues in
+  1.5.1). The image is major-pinned (`:1`) so `update-images.py` takes point releases
+  weekly; keep it that way before making it public.
+- Backup: `docker exec ggrequestz-db pg_dump -U ggrequestz ggrequestz > ggrequestz.sql`.
+
+---
+
+## Push notifications: the self-hosted ntfy server (`ntfy.{$DOMAIN}`)
+
+Every notification in this stack — rclone-sync's per-file "landed" pushes, DDNS changes,
+the dashboard's diagnosis sweep — goes through [ntfy](https://ntfy.sh). It used to go
+through the public ntfy.sh relay, which worked until its free-tier daily message cap got
+hit for real; the `ntfy` service in `compose.yaml` (`binwiederhier/ntfy:v2`, major-pinned
+like RomM) is the same server self-hosted, with no cap and no shared-secret topic name.
+
+**Routing.** `http://ntfy.{$DOMAIN}` on the LAN and `https://ntfy.{$DOMAIN}` publicly, the
+same Caddy pattern as every other public hostname (own Cloudflare `A` record, `DDNS_RECORDS`
+slot, Pi-hole record, rate limits with the login zone on `/v1/account*`). The phone app uses
+the public hostname. The *publishers* don't: `NTFY_SERVER` in `.env` is `http://ntfy:8086`,
+the container by service name, because on the NAS the scripts run inside the `dashboard`
+container and a bridge-network container can't reach Caddy's macvlan address (on Windows,
+where they're host processes, it's `http://localhost:8086`).
+
+**Access.** `NTFY_AUTH_DEFAULT_ACCESS=deny-all`: nothing is readable or writable
+anonymously. One-time setup after the first `docker compose up -d ntfy`:
+
+```bash
+docker exec -e NTFY_PASSWORD='<a real password>' ntfy ntfy user add --role=admin <you>
+docker exec ntfy ntfy token add <you>      # prints tk_... -> NTFY_TOKEN in .env
+docker compose restart dashboard            # the dashboard reads .env at start; scripts on each run
+```
+
+Then in the Android app: Settings → Manage users → add `https://ntfy.{$DOMAIN}` with that
+user/password, and subscribe to `NTFY_TOPIC` on that server. (iOS additionally needs the
+app's "upstream" set to ntfy.sh, which relays only the wake-up, not the message body.)
+
+**Gotchas.** The container runs as `PUID:PGID`, so `${CONFIG_ROOT}/ntfy/data` and
+`${CONFIG_ROOT}/ntfy/cache` must exist and be owned by them *before* first start — Docker
+creates missing bind-mount folders as root and ntfy then can't write its databases. That's
+also why it listens on 8086 inside the container rather than 80 (non-root can't bind a
+privileged port). Cloudflare's proxy is fine with ntfy's long-lived subscription streams;
+ntfy's 45-second keepalive stays under Cloudflare's idle timeout.
 
 ---
 
@@ -1086,6 +1396,354 @@ https://ipinfo.io/ip` should show the VPN's IP, not your real one.
 seedbox-only — nothing in local mode needs syncing down or cleaning up remotely, since
 qBittorrent already writes straight into `${MEDIA_ROOT}/downloads`. Don't bother setting
 up their scheduled tasks in this mode.
+
+---
+
+## Running on a Synology NAS (`compose.nas.yml`)
+
+Everything above assumes Windows + Docker Desktop. The same stack runs on a Synology NAS
+(DSM 7.2+, an x86 model — built against a DS925+) with one overlay file and a handful of
+`.env` values. Every app only ever sees container paths (`/media`, `/config`), so a
+migrated `${CONFIG_ROOT}` needs **no** path changes inside Sonarr/Radarr/Jellyfin/Bazarr
+— the work is all on the host side.
+
+### What's different from the Windows setup, and why
+
+| | Windows | NAS |
+|---|---|---|
+| Caddy's front door | host ports 80/443 | its own LAN IP via macvlan — DSM's nginx owns 80/443 on the NAS's address and reclaims them on every DSM update |
+| Dashboard + scripts | host process, Task Scheduler + `pythonw.exe` | the `dashboard` container (`Dockerfile.dashboard`: Python 3.9, rclone, 7-Zip with the RAR codec); DSM needs no Python of its own |
+| Scheduled jobs | Windows Task Scheduler | DSM Task Scheduler running `docker exec dashboard python scripts/<name>.py` |
+| Python → apps | `http://localhost:<port>` | service names (`http://sonarr:8989`, …) via the `*_BASE_URL` overrides, since all Python now runs inside a container |
+| Satisfactory | add `satisfactory` to `COMPOSE_PROFILES` | leave it off |
+| Filesystem | NTFS through Docker Desktop: case-insensitive, no reliable inotify | Btrfs: **case-sensitive** (RomM's library folder must be literally `roms/`, lowercase) and inotify works, so Jellyfin's realtime monitor is finally trustworthy here |
+
+### One-time DSM prep
+
+1. **Container Manager** from Package Center (provides `docker` + `docker compose`), and
+   **Git Server** if you want a `git` binary.
+2. **Shared folders** (Control Panel → Shared Folder — File Station can't create these):
+   `media` and `roms`, recycle bin **off** (otherwise every file Sonarr/Radarr replace
+   on upgrade lingers in `#recycle`). `docker` already exists. `movies/`, `tv/`,
+   `downloads/` are plain subfolders of `media` — a shared folder is its own Btrfs
+   subvolume and hardlinks can't cross one, the same one-mount rule as everywhere else
+   in this README.
+3. **SSH**: Control Panel → Terminal & SNMP. Docker needs root on DSM: `sudo docker …`.
+4. `id <your user>` → that's `PUID`/`PGID` (typically `1026`/`100`).
+5. Set the NAS's time zone (Regional Options) — DSM's Task Scheduler runs the jobs
+   below on the system clock, not on `.env`'s `TZ`.
+
+### Bring-up
+
+```bash
+cd /volume1/docker && git clone <this repo> acquisitions && cd acquisitions
+# .env isn't in git: copy the old machine's across, then change the host-side values
+# and uncomment the NAS block -- .env.example documents every one of them
+sudo docker compose config --quiet && echo ok      # overlay + .env parse cleanly
+sudo docker compose up -d --build
+sudo docker exec caddy ip route                    # MUST say: default via <your router>
+```
+
+Keep the folder named `acquisitions` — it's the Compose project name, which prefixes the
+named volumes (`acquisitions_caddy_data`, `acquisitions_romm_db`).
+
+That `ip route` check is the one thing worth not skipping: a container on two networks
+gets a single default route, and if Caddy's isn't the LAN one, LAN hostnames work and
+public HTTPS silently doesn't (`compose.nas.yml`'s `networks:` comment has the why).
+
+Then, in order: point Pi-hole's local DNS records for every `*.<domain>` hostname at
+`CADDY_LAN_IP`; move the router's 443 forward to `CADDY_LAN_IP` as well; run
+`sudo docker exec dashboard python scripts/provision.py` (should report everything as
+already existing — it's a wiring check at this point, not a setup step).
+
+Seerr's container runs as UID 1000 no matter what `PUID` says, so after copying config
+across: `sudo chown -R 1000:1000 ${CONFIG_ROOT}/jellyseerr`. Everything else wants
+`PUID:PGID`.
+
+### Migrating the data
+
+Stop the old stack first (`docker compose down`) — the app configs are live SQLite.
+
+- **`${CONFIG_ROOT}`**: copy the folder as-is, then `chown -R` it to `PUID:PGID` (and
+  the Seerr exception above).
+- **Media**: if it lives on an NTFS drive, that drive can sit in a spare bay **without
+  being initialized** (DSM lists it as unallocated — creating a storage pool on it is
+  what erases it) and be mounted read-only by hand:
+  `sudo mount -t ntfs -o ro /dev/sataNpM /mnt/ntfs`. Copy with
+  `rsync -rtH` — the `-H` matters: the library's hardlinks between `downloads/` and
+  `movies/`/`tv/` survive the trip (check first that the driver exposes them:
+  `find … -links +1` should find files), where any non-hardlink-aware copy would
+  store every still-seeding file twice, and an empty `downloads/` would make the next
+  rclone run re-pull all of them from the seedbox.
+- **`romm_db`** (a named volume, not a folder): `mariadb-dump` on the old host, restore
+  on the new one — see the RomM section above. `romm_redis` is disposable.
+- **`caddy_data`**: either tar the volume across or let Caddy re-issue; one re-issue is
+  nowhere near Let's Encrypt's duplicate-certificate limit.
+- **rclone**: put `rclone.conf` at `${CONFIG_ROOT}/rclone/rclone.conf` (on Windows it's
+  `%APPDATA%\rclone\rclone.conf`). If the SFTP remote uses `key_file`, put the key under
+  `${CONFIG_ROOT}/rclone/` too and fix the path inside the conf — it has to be a path
+  that exists *inside the dashboard container*, which `${CONFIG_ROOT}` does.
+
+### Splitting the library across two volumes (`MOVIES_ROOT`)
+
+Two 8 TB drives in the DS925+ can't usefully be one pool: adding the second to a
+single-drive pool makes a mirror (zero new space), and RAID 0/JBOD would mean wiping the
+drive that holds everything. So the second drive is its own Basic/Btrfs **Volume 2**, and
+the library splits: `movies/` moves there, `tv/` stays on Volume 1.
+
+**What deliberately does *not* move: `downloads/`.** Hardlinks can't cross volumes, so a
+staging tree on each volume would need per-app seedbox categories, four rclone pairs and
+per-app remote path mappings to route every finished download to the right drive. Instead
+the one staging tree stays on Volume 1 and Radarr's import **copies** across — the single,
+documented exception to this README's one-mount rule. The cost is a transient duplicate of
+each in-flight movie (staging copy until seedbox cleanup releases it, library copy on
+Volume 2); on a volume with ~2 TB free after the split that's noise. TV, the bulk of the
+library and of the traffic, keeps hardlinking exactly as before.
+
+**Nothing inside any container changes path.** `compose.nas.yml` gives Radarr Volume 2 at
+`/media` with Volume 1's `downloads/` nested at `/media/downloads`, and gives Jellyfin and
+Bazarr Volume 2's `movies/` nested at `/media/movies`. Radarr's root folder, its movie
+file paths, the remote path mappings, Bazarr's paths and Jellyfin's library all stay
+byte-identical — which matters most for Jellyfin, whose item ids derive from paths: a
+moved library path would reset every movie's watched status.
+
+**Procedure** (one-off, on the NAS; `media2` = the shared folder on Volume 2):
+
+```bash
+# 1. nothing writes to movies/ while it copies (Jellyfin only reads -- leave it up)
+sudo docker compose stop radarr bazarr
+# 2. copy (hours: ~1.6 TB at SMR speeds). -H keeps multi-file movies' own links; links
+#    INTO downloads/ are meant to break -- the staging copy stays behind on Volume 1
+sudo rsync -aH --info=progress2 /volume1/media/movies/ /volume2/media2/movies/
+# 3. verify: zero files to transfer
+sudo rsync -aHn --stats /volume1/media/movies/ /volume2/media2/movies/ | grep -E "transferred|created"
+# 4. the Synology-ACL gotcha from the bring-up, again, for the new shared folder
+sudo chown -R 1026:100 /volume2/media2 && sudo chmod -R u+rwX,g+rwX,o+rX /volume2/media2
+# 5. point the stack at it; this recreates Jellyfin too, so check for sessions first
+echo MOVIES_ROOT=/volume2/media2 >> .env   # or edit; see .env.example's NAS block
+sudo docker compose up -d radarr bazarr jellyfin dashboard
+# 6. only after Radarr shows no missing files and Jellyfin plays a movie from it:
+sudo mv /volume1/media/movies /volume1/media/movies.old && df -h /volume1 /volume2
+# 7. REQUIRED right after that mv (check for Jellyfin sessions first):
+sudo docker restart jellyfin bazarr
+# ... and a few days later: sudo rm -rf /volume1/media/movies.old
+```
+
+`sudo docker exec radarr ls /media/movies | head` and `sudo docker exec radarr ls
+/media/downloads` prove the nested mounts: the first lists Volume 2, the second Volume 1.
+
+**Step 7 is not optional, and the empty `movies/` folder it leaves on Volume 1 must stay.**
+A nested bind mount needs a directory on the *outer* mount to sit on, and here that
+directory is `/volume1/media/movies` -- the very folder step 6 renames away. Linux lets
+you rename or delete a directory that's a mountpoint in another mount namespace, and the
+container's mount survives it, but with no directory entry leading to it any more: inside
+Jellyfin `ls /media/` simply has no `movies`, `docker inspect` still lists the mount, and
+the log says `Skipping realtime monitor for "/media/movies" because the path does not
+exist`. Seen live on the DS925+ (2026-10-07 to 10-11): Radarr kept importing to Volume 2
+while Jellyfin and Bazarr silently stopped seeing any movie added after the move. A
+container restart re-performs the mounts, and Docker recreates the mountpoint directory
+on the host as a side effect -- that is why an empty `/volume1/media/movies` reappears,
+and deleting it "to tidy up" puts both containers straight back into this state until
+their next restart.
+
+### Pi-hole on the NAS
+
+Pi-hole used to be a separate compose project on the Windows desktop, which made the
+desktop load-bearing for every device's DNS. On the NAS it's a service in
+`compose.nas.yml` with its own macvlan address (`PIHOLE_LAN_IP`, same mechanism as Caddy),
+so it owns ports 53 and 80 on that IP and nothing on DSM collides with it.
+
+**Two macvlan facts that bite:**
+
+- The NAS host cannot talk to a macvlan container. So the NAS's **own** DNS servers must be
+  set by hand (Control Panel → Network → General → "Manually configure DNS server") to the
+  router or a public resolver, never to `PIHOLE_LAN_IP`. Otherwise every lookup the NAS
+  itself makes fails: image pulls, DSM updates, and the seedbox hostname from inside the
+  `dashboard` container, which inherits the host's resolver. Containers on the bridge
+  network resolve through Docker's embedded DNS → the host's resolver, so this covers them.
+- The LAN only uses it because the router hands it out: Google Wifi → Network settings →
+  Advanced networking → DNS → Custom → `PIHOLE_LAN_IP`. Devices pick the change up on
+  their next DHCP renewal (toggle Wi-Fi to force it).
+
+**Migration** (one-off): export the old instance (Settings → Teleporter, or
+`GET /api/teleporter` with a session id), bring the new one up, import the archive the
+same way. Everything comes across: local DNS records, the `filter-rr=HTTPS` dnsmasq line
+(the ECH fix, CLAUDE.md), blocklists, clients, the lot. Then move the router's DNS, confirm
+`nslookup watch.correll.tv PIHOLE_LAN_IP` answers with Caddy's IP, and only then stop the
+old container on the desktop.
+
+### The inotify watch limit (realtime monitoring)
+
+DSM ships `fs.inotify.max_user_watches=8192`. Jellyfin's realtime monitor needs one watch
+per directory it watches, and the TV tree alone is thousands, so on a stock NAS it dies
+with `The configured user limit (8192) on the number of inotify watches has been reached`
+(seen in Jellyfin's log) and silently falls back to scheduled scans — the same "realtime
+is only a backup" situation as Windows, for a different reason. Raise it with a boot-time
+task: Control Panel → Task Scheduler → Create → Triggered Task → User-defined script,
+event **Boot-up**, user `root`:
+
+```
+sysctl -w fs.inotify.max_user_watches=524288
+sysctl -w fs.inotify.max_user_instances=512
+```
+
+Run it once by hand after creating it (sysctl values don't survive a reboot otherwise,
+which is the whole point of the boot trigger), then restart `jellyfin` (and `romm`,
+whose watcher has the same need) so they re-register their watches.
+
+### Scheduled jobs
+
+Control Panel → Task Scheduler → Create → Scheduled Task → User-defined script, user
+`root`, one each, same cadences as section 9's Windows tasks:
+
+```bash
+docker exec dashboard python scripts/rclone-sync.py
+docker exec dashboard python scripts/seedbox-cleanup.py
+docker exec dashboard python scripts/ddns-update.py
+```
+
+Each script still logs to `${CONFIG_ROOT}` exactly as before, so the dashboard's
+rclone/cleanup stage detectors keep working unchanged. `ddns-update.py`'s VPN guard is
+Windows-only by construction and simply doesn't run here; a NAS with no VPN client on it
+doesn't have the problem the guard exists for.
+
+After a dashboard code change: `sudo docker compose restart dashboard` (the repo is
+bind-mounted into the container, so no rebuild). After a Caddyfile change: the same
+validate-then-`caddy reload` flow as everywhere else, minus the `MSYS_NO_PATHCONV=1`
+prefix, which is a Git-Bash-on-Windows workaround.
+
+---
+
+## Running on a Linux PC with the NAS as storage (`compose.pc.yml`)
+
+A third target, for when the NAS has the disks but not the horsepower (4 GB of RAM and no
+GPU made every app swap and every transcode a software one). An ordinary Linux box with an
+NVIDIA card runs **every container**; the NAS does nothing but serve its media over NFS.
+Built against Ubuntu Server 26.04 with Docker from Docker's own apt repo and
+`nvidia-container-toolkit`.
+
+`compose.pc.yml` layers **on top of** the NAS overlay, not instead of it:
+
+```bash
+COMPOSE_FILE=compose.yaml:compose.nas.yml:compose.pc.yml
+```
+
+### What's different from the NAS setup, and why
+
+| | NAS | Linux PC |
+|---|---|---|
+| Media paths | local volumes | the *same* paths, as NFS mounts of the NAS (`/volume1/media`, `/volume2/media2`, `/volume1/roms`) — one NFS mount per NAS volume, so Sonarr's hardlinks inside `/volume1/media` still work |
+| `${CONFIG_ROOT}` | `/volume1/docker/appdata` on the NAS | the same path, but a **local SSD directory**. Never put it on NFS: every app here keeps a SQLite (or MariaDB) database in it, and those corrupt over NFS |
+| `.env` | — | the NAS's `.env` with only `COMPOSE_FILE` and `LAN_PARENT_IFACE` changed (plus `COMPOSE_PROFILES`) |
+| Caddy | macvlan, `CADDY_LAN_IP` | the same IP, so the router's 443 forward and the Pi-hole records don't move — plus a **pinned MAC** (below) |
+| Jellyfin transcoding | software | NVENC (`runtime: nvidia`); `pc-migrate.sh cutover` flips `encoding.xml` to `nvenc` |
+| Realtime library monitor | works (inotify, once the watch limit is raised) | **dead by design** — inotify doesn't cross NFS. Sonarr/Radarr's native Jellyfin connection is the only library-update path |
+| Pi-hole | part of the overlay | profile-gated off (`pihole` profile) until it's deliberately moved |
+| Scheduled jobs | DSM Task Scheduler | `/etc/cron.d/acquisitions`, same `docker exec dashboard python scripts/<name>.py` lines |
+| `docker` | needs `sudo` | doesn't, for a user in the `docker` group |
+
+**Only one host may run the stack at a time.** Both would claim Caddy's LAN IP and both
+would write the same app databases. After a cutover the NAS's copy of the app data is
+stale; delete the NAS's three scheduled tasks and don't start its stack again without a
+plan to sync the data back first.
+
+### The pinned Caddy MAC
+
+`compose.pc.yml` sets `mac_address` on Caddy's macvlan interface (`CADDY_LAN_MAC`,
+defaulting to the address older Docker derived from the IP). Docker 28+ gives a recreated
+macvlan container a **random** MAC, and some routers (Google Wifi, for one) bind a port
+forward to a *device* — a MAC — not an IP. Without the pin, the first `docker compose up`
+after a recreate silently orphans the 443 forward: every public hostname returns a
+Cloudflare `522` while every LAN route keeps working, because LAN clients reach Caddy
+directly. A LAN-side `curl` does **not** test this. Test the public path through a
+Cloudflare edge address instead:
+
+```bash
+EDGE=$(curl -s -H 'accept: application/dns-json' \
+  'https://1.1.1.1/dns-query?name=watch.<domain>&type=A' | grep -o '"data":"[0-9.]*"' | head -1 | cut -d'"' -f4)
+curl -s -o /dev/null -w '%{http_code}\n' --resolve "watch.<domain>:443:$EDGE" https://watch.<domain>/
+```
+
+### Moving the stack: `scripts/pc-migrate.sh`
+
+On the NAS first: enable NFS (Control Panel → File Services), and give the PC's IP
+read/write NFS permission with **no squash mapping** on each media shared folder, plus
+read-only on the `docker` share (that's where the app data is copied from). Then, on the
+PC:
+
+```bash
+sudo bash pc-migrate.sh prepare    # safe any time: mounts, fstab, pre-copies app data, pulls images
+# ... on the NAS: sudo docker compose down ...
+sudo bash pc-migrate.sh cutover    # final rsync of app data, NVENC, docker compose up, cron
+sudo bash pc-migrate.sh rollback   # stops the stack here; then `docker compose up -d` on the NAS
+```
+
+`prepare` copies the app data while the NAS stack is still running, so the downtime in
+`cutover` is only a delta sync. `cutover` refuses to run while Jellyfin still answers on
+the NAS. The script also adds a systemd drop-in so Docker waits for the NFS mounts at
+boot — without it a container can start against an empty mountpoint.
+
+RomM's database is a named volume, which an `rsync` of the app data doesn't carry. Dump it
+on the NAS before `down` (`mariadb-dump` into `/volume1/docker/romm-db-<date>.sql`);
+`cutover` restores the newest dump into an empty `romm-db`.
+
+---
+
+### Keeping images current (`scripts/update-images.py`)
+
+Nothing in Compose updates a running container. The `:latest` and major-version tags only
+move when someone pulls, and the dashboard image freezes 7-Zip and rclone at whatever
+shipped on the day it was built, which matters because 7-Zip unpacks archives from the
+internet. `scripts/update-images.py` is the weekly refresh, from cron on Mondays at
+09:30 UTC (`/etc/cron.d/acquisitions`):
+
+1. pulls every running service's image and rebuilds `caddy` and `dashboard` on fresh base
+   layers;
+2. recreates **only** the containers whose image changed, never starting anything that
+   was stopped and never applying unrelated compose changes;
+3. skips everything in `UPDATE_SKIP` (default `jellyfin`, which is pinned and bumped by
+   hand, see "Bumping the Jellyfin version");
+4. holds Caddy back while anyone is watching (every stream runs through it) and the
+   dashboard back while it is unpacking or syncing; those wait for the next run;
+5. sends one ntfy push when something was updated, deferred or failed, and nothing
+   otherwise.
+
+`sudo python3 scripts/update-images.py --dry-run` pulls and builds but recreates nothing.
+Replaced images are kept for 14 days and `${CONFIG_ROOT}/update-images.log` records the
+old image ID for every recreate, so a bad update is rolled back with
+`docker tag <old id> <image>` and `docker compose up -d <service>`. It runs on the host
+with the system Python (stdlib only) and does not `git pull`.
+
+---
+
+### `matey`: a terminal dashboard for the box itself
+
+`scripts/matey.py` is a live, read-only status board for the Linux host, for the monitor
+plugged into it or an SSH session. It is separate from the trace dashboard: that one
+follows a *request* through the pipeline, this one shows the *machine*.
+
+```bash
+sudo apt install python3-rich python3-psutil
+printf '#!/bin/sh\nexec python3 /opt/acquisitions/scripts/matey.py "$@"\n' | sudo tee /usr/local/bin/matey
+sudo chmod +x /usr/local/bin/matey
+
+matey            # live; q or Ctrl+C to leave
+matey --once     # one frame, then exit:  ssh <host> matey --once
+```
+
+What's on it: who is watching what on Jellyfin and whether each stream is direct play, a
+remux or a transcode (and on the GPU or the CPU, and why); per-core CPU, memory and swap;
+GPU load, encode/decode, VRAM, temperature and power; network throughput with ping to the
+router, the NAS and the internet; free space on every volume, flagged loudly if an NFS
+mount is missing or not answering; every container's state with CPU and memory; the
+Sonarr/Radarr queues; and whether the public hostnames answer **from the internet side**
+(through a Cloudflare edge address, the same test as "The pinned Caddy MAC" above). The
+face in the header reports the overall mood, and names the first problem when there is one.
+
+It runs on the host, not in a container, because it reads the host (psutil, `nvidia-smi`,
+`docker ps`). It needs nothing configured beyond the repo's `.env`. On the bare Linux
+console, which has no emoji or box-drawing glyphs to speak of, it switches to an ASCII
+look by itself (`--plain` forces it).
 
 ---
 

@@ -85,7 +85,17 @@ class Config:
             # reach the *published* port via localhost, not a container-DNS name.
             jf_ip = "localhost"
         scheme = "https" if jf.get("useSsl") else "http"
-        self.jellyfin_base = f"{scheme}://{jf_ip}:{jf.get('port', 8096)}{jf.get('urlBase', '')}"
+        # JELLYFIN_BASE_URL is the same kind of override as the *_BASE_URL vars below,
+        # for the one case the localhost translation above is wrong: this dashboard
+        # running as a container itself (compose.nas.yml), where the service name is
+        # the right address and localhost is the dashboard's own container.
+        self.jellyfin_base = env.get("JELLYFIN_BASE_URL") or (
+            f"{scheme}://{jf_ip}:{jf.get('port', 8096)}{jf.get('urlBase', '')}"
+        )
+
+        # Only the admin-only /streams page uses this (GET /Sessions needs a real API
+        # key; login above does not). Same key provision.py's Jellyfin connection uses.
+        self.jellyfin_api_key = env.get("JELLYFIN_API_KEY", "")
 
         self.sonarr_base = env.get("SONARR_BASE_URL") or "http://localhost:8989"
         self.radarr_base = env.get("RADARR_BASE_URL") or "http://localhost:7878"
@@ -106,11 +116,22 @@ class Config:
         # manual filter (tens of seconds to a couple minutes for this stack's ~150
         # requests) -- see dashboard/poller.py.
         self.notify_poll_seconds = int(env.get("DASHBOARD_NOTIFY_POLL_SECONDS", 900))
+        # Blank/0 = notify once per item+rule, ever (the default); N = a diagnosis that
+        # cleared more than N hours ago may notify again when it returns. See state.py.
+        _re = (env.get("DASHBOARD_RENOTIFY_HOURS") or "").strip()
+        self.renotify_hours = int(_re) if _re and int(_re) > 0 else None
+        # Extract RAR-packed downloads automatically when the sweep finds them, instead
+        # of pushing a notification and waiting for a button click. On unless set to
+        # 0/false/no/off. See sweep.py's _auto_extract.
+        self.auto_extract = (env.get("DASHBOARD_AUTO_EXTRACT") or "1").strip().lower() \
+            not in ("0", "false", "no", "off")
         # Reused verbatim from scripts/rclone-sync.py/ddns-update.py's own vars --
         # same topic, so whatever's already subscribed on your phone just starts
         # receiving these too.
         self.ntfy_server = env.get("NTFY_SERVER", "https://ntfy.sh")
         self.ntfy_topic = env.get("NTFY_TOPIC", "")
+        # Bearer token for the self-hosted ntfy (deny-all by default); blank = anonymous
+        self.ntfy_token = env.get("NTFY_TOKEN", "")
 
         self.dashboard_config_dir = config_root / "dashboard"
         self.dashboard_config_dir.mkdir(parents=True, exist_ok=True)

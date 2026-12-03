@@ -130,13 +130,23 @@ services:
   # that needs its own follow-up (GPU passthrough into a Windows container is
   # vendor-specific and not a drop-in addition to this block).
   jellyfin:
-    # Pinned to match the native install's exact version (confirmed via
-    # /System/Info/Public before migration) -- :latest resolved to a newer minor
-    # version whose on-disk DB layout differs (nested data/data/jellyfin.db vs
-    # this version's flat data/jellyfin.db), discovered live when the newer image
-    # silently initialized a fresh empty database instead of using the migrated
-    # one. Bump deliberately later, not implicitly via :latest.
-    image: lscr.io/linuxserver/jellyfin:10.11.8
+    # Pinned, never :latest -- :latest once resolved to a newer minor version whose
+    # on-disk DB layout differs (nested data/data/jellyfin.db vs flat
+    # data/jellyfin.db), discovered live when the newer image silently initialized
+    # a fresh empty database instead of using the migrated one. Bump deliberately,
+    # with a DB backup first (README "Bumping the Jellyfin version").
+    #
+    # 10.11.8 -> 10.11.11 (2026-11-13): 10.11.8 has a UserManager bug where a stale
+    # cached User row makes every save for that user fail with
+    # DbUpdateConcurrencyException -- symptom is a 500 on /Users/AuthenticateByName
+    # (Seerr shows "unknown error" on a *correct* password, a clean rejection on a
+    # wrong one) plus one logged exception per minute per open session. Fixed
+    # upstream in 10.11.9 (PR #15368); 10.11.10 also patched three security
+    # advisories including an unauthenticated FFmpeg argument injection
+    # (GHSA-wwwm-px48-fpvq), which matters for an internet-facing server.
+    # 10.11.10+ adds a Users.NormalizedUsername column + startup routine; 10.11.11
+    # is the version Jellyfin 12.x wants as its upgrade starting point.
+    image: lscr.io/linuxserver/jellyfin:10.11.11
     container_name: jellyfin
     environment:
       - PUID=${PUID:-1000}
@@ -181,15 +191,21 @@ services:
       context: .
       dockerfile: Dockerfile.caddy
     container_name: caddy
+    # Host ports are overridable only for hosts where 80/443 already belong to
+    # something else -- a Synology NAS is the real case (DSM's own nginx holds both,
+    # see compose.nas.yml). Leave both unset everywhere else.
     ports:
-      - "80:80"
-      - "443:443"
+      - "${CADDY_HTTP_PORT:-80}:80"
+      - "${CADDY_HTTPS_PORT:-443}:443"
     environment:
       - DOMAIN=${DOMAIN}
       - SEEDBOX_HOST=${SEEDBOX_HOST}
       - SEEDBOX_BASIC_AUTH=${SEEDBOX_BASIC_AUTH}
       - ACME_EMAIL=${ACME_EMAIL}
       - CF_API_TOKEN=${CF_API_TOKEN}
+      # Where stats.${DOMAIN} proxies to: the host process by default, the
+      # `dashboard` container when compose.nas.yml is layered on.
+      - DASHBOARD_UPSTREAM=${DASHBOARD_UPSTREAM:-host.docker.internal:8099}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile
       - caddy_data:/data
@@ -206,6 +222,258 @@ services:
       - jellyfin
     restart: unless-stopped
 
+  # Not part of the request-to-playback pipeline -- a standalone game server
+  # added the same way as everything else here, just with a genuinely different
+  # exposure story: this is raw UDP/TCP game traffic, not HTTP, so Caddy is
+  # irrelevant (this stack's Dockerfile.caddy only builds in the cloudflare-dns
+  # and ratelimit plugins, no L4/TCP-proxy module -- see the satisfactory
+  # section of README/the self-host-service skill for the direct
+  # router-port-forward + grey-cloud-DNS path this needs instead). image is
+  # :latest deliberately (unlike jellyfin's pin) -- the community image tracks
+  # Satisfactory's own frequent updates and SKIPUPDATE=false already handles
+  # in-place game updates on container start, so pinning would just fight that.
+  #
+  # Profile-gated (add "satisfactory" to COMPOSE_PROFILES, comma-separated alongside
+  # "local" if that's on too) so a host that shouldn't run it -- the NAS, which has
+  # neither the RAM nor any reason to -- just doesn't start it.
+  satisfactory:
+    image: wolveix/satisfactory-server:latest
+    container_name: satisfactory
+    profiles:
+      - satisfactory
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - MAXPLAYERS=${SATISFACTORY_MAXPLAYERS:-4}
+      - SKIPUPDATE=false
+      - STEAMBETA=false
+    volumes:
+      - ${CONFIG_ROOT}/satisfactory:/config
+    ports:
+      - "7777:7777/tcp"
+      - "7777:7777/udp"
+      - "8888:8888/tcp"
+    restart: unless-stopped
+
+  # Retro game library (RomM) -- also outside the movie/TV pipeline, but unlike
+  # satisfactory it's a plain HTTP web app, so it takes the normal Caddy +
+  # Cloudflare route (games.${DOMAIN}, see Caddyfile and README's RomM section).
+  # Pinned to the major only: RomM runs its own DB migrations on start, so
+  # minor/patch bumps are safe to take implicitly, a major bump should be a
+  # deliberate act (softer version of jellyfin's exact pin above). Redis is
+  # bundled inside the image -- no separate cache container needed.
+  romm:
+    # Off unless COMPOSE_PROFILES includes "romm" -- not wanted on the NAS right now.
+    profiles:
+      - romm
+    image: rommapp/romm:5
+    container_name: romm
+    environment:
+      - TZ=${TZ:-UTC}
+      - DB_HOST=romm-db
+      - DB_NAME=romm
+      - DB_USER=romm
+      - DB_PASSWD=${ROMM_DB_PASSWORD}
+      - ROMM_AUTH_SECRET_KEY=${ROMM_AUTH_SECRET_KEY}
+      # The public URL, used for invite links and QR codes; the plain-http LAN
+      # hostname keeps working regardless (ROMM_SESSION_SECURE_COOKIE is left at
+      # its default of off for exactly that reason -- turning it on would break
+      # LAN login).
+      - ROMM_BASE_URL=https://games.${DOMAIN}
+      # Hash-based matching, no account needed. Everything else is an optional
+      # key in .env; blank = that provider is simply off.
+      - HASHEOUS_API_ENABLED=true
+      - IGDB_CLIENT_ID=${IGDB_CLIENT_ID}
+      - IGDB_CLIENT_SECRET=${IGDB_CLIENT_SECRET}
+      - STEAMGRIDDB_API_KEY=${STEAMGRIDDB_API_KEY}
+      - RETROACHIEVEMENTS_API_KEY=${RETROACHIEVEMENTS_API_KEY}
+      - SCREENSCRAPER_USER=${SCREENSCRAPER_USER}
+      - SCREENSCRAPER_PASSWORD=${SCREENSCRAPER_PASSWORD}
+      # Nightly rescan instead of RomM's filesystem watcher: inotify events
+      # don't reliably cross the Windows-NTFS-into-Linux bind-mount boundary
+      # (the same reason Jellyfin's realtime monitor is only a backup here, see
+      # CLAUDE.md). Drop files in, hit Scan in the UI, or wait for 4am.
+      - ENABLE_SCHEDULED_RESCAN=true
+      - SCHEDULED_RESCAN_CRON=0 4 * * *
+      - SCAN_WORKERS=4
+      - WEB_SERVER_CONCURRENCY=2
+    volumes:
+      # roms/<platform>/ and bios/<platform>/ live under this one root -- see
+      # .env.example's ROMS_ROOT comment for the layout RomM expects.
+      - ${ROMS_ROOT}:/romm/library
+      - ${CONFIG_ROOT}/romm/config:/romm/config
+      - ${CONFIG_ROOT}/romm/assets:/romm/assets
+      - ${CONFIG_ROOT}/romm/resources:/romm/resources
+      - romm_redis:/redis-data
+    ports:
+      # 8080 on the host belongs to local-mode qbittorrent (profile-gated but
+      # would collide the moment that profile is on), hence 8085.
+      - "8085:8080"
+    depends_on:
+      romm-db:
+        condition: service_healthy
+        restart: true
+    restart: unless-stopped
+
+  # Named volume rather than a ${CONFIG_ROOT} bind mount, on purpose: InnoDB on a
+  # Windows bind mount (9p/virtiofs through Docker Desktop) is a known
+  # corruption/perf trap and RomM's own docs say to use a volume for the DB.
+  # Backup is therefore `docker exec romm-db mariadb-dump ...` (README), not a
+  # folder copy. Never published to the host -- romm reaches it container-to-
+  # container only.
+  romm-db:
+    # Off unless COMPOSE_PROFILES includes "romm" -- not wanted on the NAS right now.
+    profiles:
+      - romm
+    image: mariadb:11
+    container_name: romm-db
+    environment:
+      - TZ=${TZ:-UTC}
+      - MARIADB_ROOT_PASSWORD=${ROMM_DB_ROOT_PASSWORD}
+      - MARIADB_DATABASE=romm
+      - MARIADB_USER=romm
+      - MARIADB_PASSWORD=${ROMM_DB_PASSWORD}
+    volumes:
+      - romm_db:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      # (no start_interval: DSM's Container Manager ships a Compose too old to know
+      # it; the 10s interval below covers the startup window fine)
+      start_period: 30s
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # Game requests for RomM (GG Requestz, github.com/XTREEMMAK/ggrequestz) -- the
+  # Seerr of the games side: people search IGDB, request a title, and it is
+  # cross-checked against RomM's library ("Available"). It does not fetch
+  # anything; a request is a note to the admin, pushed to ntfy through its
+  # outbound webhook (GGREQUESTZ_WEBHOOK_URL, an ntfy templated-publish URL, see
+  # README). Rides the romm profile: no RomM, no requests app.
+  # Its own accounts (basic auth: the first visitor creates the admin), not
+  # Jellyfin logins -- it only speaks OIDC, which this stack doesn't run.
+  # LAN-only for now: published on the host port, no Caddy route. Major-pinned so
+  # scripts/update-images.py picks up its (frequent, sometimes security) point
+  # releases; it runs its own DB migrations on start (AUTO_MIGRATE).
+  ggrequestz:
+    profiles:
+      - romm
+    image: ghcr.io/xtreemmak/ggrequestz:1
+    container_name: ggrequestz
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - TZ=${TZ:-UTC}
+      - NODE_ENV=production
+      - AUTO_MIGRATE=true
+      - POSTGRES_HOST=ggrequestz-db
+      - POSTGRES_PORT=5432
+      - POSTGRES_DB=ggrequestz
+      - POSTGRES_USER=ggrequestz
+      - POSTGRES_PASSWORD=${GGREQUESTZ_DB_PASSWORD}
+      - REDIS_URL=redis://ggrequestz-redis:6379
+      - AUTH_METHOD=basic
+      - SESSION_SECRET=${GGREQUESTZ_SESSION_SECRET}
+      # Same Twitch/IGDB app RomM already uses.
+      - IGDB_CLIENT_ID=${IGDB_CLIENT_ID}
+      - IGDB_CLIENT_SECRET=${IGDB_CLIENT_SECRET}
+      # Server-side calls go container-to-container; links and covers in the
+      # browser go to RomM's public hostname.
+      - LIBRARY_KIND=romm
+      - LIBRARY_URL=http://romm:8080
+      - LIBRARY_PUBLIC_URL=https://games.${DOMAIN}
+      - LIBRARY_API_TOKEN=${GGREQUESTZ_ROMM_TOKEN:-}
+      - LIBRARY_SYNC_ENABLED=true
+      - REQUEST_WEBHOOK_URL=${GGREQUESTZ_WEBHOOK_URL:-}
+      # The URL people actually type. Form posts are refused as cross-site when
+      # the browser's Origin doesn't match it.
+      - PUBLIC_SITE_URL=${GGREQUESTZ_URL}
+      - ORIGIN=${GGREQUESTZ_URL}
+      # One PM2 worker per core by default; two is plenty for a household.
+      - PM2_INSTANCES=2
+    ports:
+      - "${GGREQUESTZ_PORT:-3000}:3000"
+    depends_on:
+      ggrequestz-db:
+        condition: service_healthy
+      ggrequestz-redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Named volume, same reasoning as romm-db. Backup: `docker exec ggrequestz-db
+  # pg_dump -U ggrequestz ggrequestz`. Never published to the host.
+  ggrequestz-db:
+    profiles:
+      - romm
+    image: postgres:15-alpine
+    container_name: ggrequestz-db
+    environment:
+      - TZ=${TZ:-UTC}
+      - POSTGRES_DB=ggrequestz
+      - POSTGRES_USER=ggrequestz
+      - POSTGRES_PASSWORD=${GGREQUESTZ_DB_PASSWORD}
+      - POSTGRES_INITDB_ARGS=--encoding=UTF-8 --lc-collate=C --lc-ctype=C
+    volumes:
+      - ggrequestz_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ggrequestz -d ggrequestz"]
+      start_period: 30s
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # Cache only; losing it loses nothing.
+  ggrequestz-redis:
+    profiles:
+      - romm
+    image: redis:7-alpine
+    container_name: ggrequestz-redis
+    command: redis-server --maxmemory 128mb --maxmemory-policy allkeys-lru
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    restart: unless-stopped
+
+  # Self-hosted push notifications (ntfy) -- replaces the public ntfy.sh relay
+  # every script and the dashboard used to post to, after its free-tier daily
+  # message cap got hit for real. Same shape as every other HTTP app here:
+  # http://ntfy.${DOMAIN} on the LAN, https://ntfy.${DOMAIN} publicly through
+  # Caddy so the phone app reaches it off-LAN. Access is deny-all by default:
+  # publishing needs a token (NTFY_TOKEN in .env) and the phone logs in with a
+  # user, so a topic name is no longer a shared secret the way it was on ntfy.sh.
+  # Runs as PUID/PGID (create ${CONFIG_ROOT}/ntfy/{data,cache} owned by them
+  # first -- Docker would otherwise create them root-owned and ntfy can't
+  # write its databases), which is also why it listens on 8086 rather than
+  # 80: a non-root process can't bind a privileged port. Major-pinned like romm.
+  ntfy:
+    image: binwiederhier/ntfy:v2
+    container_name: ntfy
+    command: serve
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      - TZ=${TZ:-UTC}
+      - NTFY_LISTEN_HTTP=:8086
+      - NTFY_BASE_URL=https://ntfy.${DOMAIN}
+      - NTFY_BEHIND_PROXY=true
+      - NTFY_AUTH_FILE=/var/lib/ntfy/user.db
+      - NTFY_AUTH_DEFAULT_ACCESS=deny-all
+      - NTFY_ENABLE_LOGIN=true
+      - NTFY_CACHE_FILE=/var/cache/ntfy/cache.db
+      - NTFY_CACHE_DURATION=48h
+    volumes:
+      - ${CONFIG_ROOT}/ntfy/data:/var/lib/ntfy
+      - ${CONFIG_ROOT}/ntfy/cache:/var/cache/ntfy
+    ports:
+      - "8086:8086"
+    restart: unless-stopped
+
 volumes:
   caddy_data:
   caddy_config:
+  romm_db:
+  romm_redis:
+  ggrequestz_db:

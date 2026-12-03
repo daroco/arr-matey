@@ -1,0 +1,165 @@
+# Overlay for running this stack on a Synology NAS (DSM 7.2+, Container Manager) --
+# or any native-Linux Docker host where the two things below apply. Layer it on top:
+#
+#   docker compose -f compose.yaml -f compose.nas.yml up -d
+#
+# or set COMPOSE_FILE=compose.yaml:compose.nas.yml in .env once, so plain
+# `docker compose ...` picks both up every time (what README's NAS section does).
+#
+# It changes four things about the base stack:
+#
+# 1. Caddy gets its own LAN IP (macvlan) instead of the host's ports 80/443. DSM's
+#    own nginx owns both of those on the NAS's address and takes them back on every
+#    DSM update if you pry them loose, so rather than fight it Caddy shows up on the
+#    LAN as its own device at ${CADDY_LAN_IP}: Pi-hole's local DNS records and the
+#    router's 443 forward point THERE, not at the NAS. The base file's host-port
+#    publish still happens (there's no clean cross-version way to drop it), which is
+#    why .env moves it out of DSM's way with CADDY_HTTP_PORT/CADDY_HTTPS_PORT --
+#    harmless, and a working fallback (router 443 -> NAS:8443) if macvlan ever
+#    misbehaves.
+#
+# 2. The trace dashboard and the scheduled scripts run in a container instead of as a
+#    host process. The only reason they were ever a host process was Windows (Task
+#    Scheduler + pythonw, scripts that needed a real Windows host); on Linux a
+#    container with rclone/7z baked in is the simpler thing, and it means the NAS
+#    needs no Python of its own -- DSM's bundled one is old, pip-less, and gets
+#    replaced on updates. Scheduled runs become DSM Task Scheduler entries that
+#    `docker exec dashboard python scripts/<name>.py` (README's NAS section).
+#
+# 3. The movie library can live on a second volume (MOVIES_ROOT, README "Splitting
+#    the library across two volumes"). Two 8 TB SMR drives can't usefully be one
+#    pool (adding the second makes a mirror, not space), so movies/ moves to
+#    Volume 2 and tv/ stays. Hardlinks can't cross volumes, so the design keeps ONE
+#    download staging tree on Volume 1 and lets Radarr's import copy across:
+#    Radarr sees Volume 2 at /media with Volume 1's downloads/ nested inside at
+#    /media/downloads, so every path Radarr, Jellyfin and Bazarr ever stored stays
+#    byte-identical -- no root-folder edits, no Jellyfin re-scan, watch history
+#    intact (Jellyfin derives item ids from paths). The cost is a transient
+#    duplicate of each in-flight movie (staging copy on Volume 1 until seedbox
+#    cleanup releases it, library copy on Volume 2) -- the deliberate, documented
+#    exception to the README's one-mount rule, not a regression of it. MOVIES_ROOT
+#    defaults to MEDIA_ROOT so this overlay is a no-op on a single-volume host.
+#    The nested mounts sit on real directories of the outer mount (an empty
+#    ${MEDIA_ROOT}/movies on Volume 1, ${MOVIES_ROOT}/downloads on Volume 2) that
+#    Docker creates at container start. Renaming or deleting one of those on the
+#    host while the container runs leaves the mount alive but unreachable (no
+#    directory entry leads to it) -- Jellyfin lost /media/movies for four days this
+#    way after the migration's cleanup `mv`. Restart the container after any such
+#    move, and don't tidy those empty folders away. README has the long version.
+#
+# 4. Pi-hole joins the stack here. On Windows it was a separate compose project on
+#    the desktop, which meant the whole LAN's DNS died whenever that PC rebooted.
+#    It gets the same macvlan treatment as Caddy (its own LAN IP, PIHOLE_LAN_IP) so
+#    it owns :53 and :80 outright with nothing to collide with on the NAS. Two
+#    consequences of macvlan to know: the NAS *host* cannot reach a macvlan
+#    container, so DSM's own DNS servers must be set manually (Control Panel >
+#    Network > General) to the router or a public resolver, never to PIHOLE_LAN_IP
+#    -- otherwise every lookup the NAS itself makes (image pulls, the seedbox
+#    hostname inside the dashboard container) fails; and the router's LAN DNS
+#    setting is what points every other device at it. Config lives in
+#    ${CONFIG_ROOT}/pihole and migrates via Teleporter (README).
+
+services:
+
+  caddy:
+    networks:
+      default: {}
+      lan:
+        ipv4_address: ${CADDY_LAN_IP}
+
+  radarr:
+    volumes:
+      # Volume 2 as /media (movies/ lives there); Volume 1's staging nested over
+      # /media/downloads so the Remote Path Mappings and root folder stay as-is.
+      # Compose merges `volumes` by container path, so this replaces the base
+      # file's ${MEDIA_ROOT}:/media rather than adding a second /media.
+      - ${MOVIES_ROOT:-${MEDIA_ROOT}}:/media
+      - ${MEDIA_ROOT}/downloads:/media/downloads
+
+  bazarr:
+    volumes:
+      - ${MOVIES_ROOT:-${MEDIA_ROOT}}/movies:/media/movies
+
+  jellyfin:
+    volumes:
+      - ${MOVIES_ROOT:-${MEDIA_ROOT}}/movies:/media/movies
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: Dockerfile.dashboard
+    container_name: dashboard
+    # Same identity every linuxserver container here runs as, so files rclone pulls
+    # into staging are owned by the user Sonarr/Radarr import them as.
+    user: "${PUID}:${PGID}"
+    working_dir: /app
+    command: ["python", "-m", "dashboard.run"]
+    environment:
+      - TZ=${TZ:-UTC}
+      - HOME=/tmp
+      - RCLONE_CONFIG=${CONFIG_ROOT}/rclone/rclone.conf
+    volumes:
+      # The repo itself, not a copy baked into the image: .env is read from the repo
+      # root by every script, and a code change needs only
+      # `docker compose restart dashboard`, no rebuild.
+      - .:/app
+      # Mounted at the SAME path inside as outside, on purpose. dashboard/ and
+      # scripts/ build real filesystem paths straight from .env's CONFIG_ROOT and
+      # MEDIA_ROOT (they were written as host processes); identical paths on both
+      # sides means those values are simply true in here too, no translation layer.
+      - ${CONFIG_ROOT}:${CONFIG_ROOT}
+      - ${MEDIA_ROOT}:${MEDIA_ROOT}
+      - ${MOVIES_ROOT:-${MEDIA_ROOT}}:${MOVIES_ROOT:-${MEDIA_ROOT}}
+    restart: unless-stopped
+
+  pihole:
+    image: pihole/pihole:latest
+    container_name: pihole
+    environment:
+      - TZ=${TZ:-UTC}
+      - FTLCONF_webserver_api_password=${PIHOLE_PASSWORD}
+      # Listens on every interface of its own network namespace -- on macvlan that
+      # is exactly its LAN address, nothing else, so ALL is the correct mode.
+      - FTLCONF_dns_listeningMode=ALL
+    volumes:
+      - ${CONFIG_ROOT}/pihole:/etc/pihole
+    cap_add:
+      - SYS_NICE
+    networks:
+      default: {}
+      lan:
+        ipv4_address: ${PIHOLE_LAN_IP}
+    restart: unless-stopped
+
+  romm:
+    # Btrfs delivers inotify events, so RomM's filesystem watcher works here, and
+    # the nightly crawl compose.yaml schedules for Windows (where the NTFS bind
+    # mount swallows those events) is pure disk churn: 7,500 files stat'd at 4am
+    # for no reason. Watch the library for changes instead; nothing periodic
+    # touches the drive. Compose merges environment by key, so only these three
+    # change -- everything else in the base romm service stands.
+    environment:
+      - ENABLE_SCHEDULED_RESCAN=false
+      - ENABLE_RESCAN_ON_FILESYSTEM_CHANGE=true
+      - RESCAN_ON_FILESYSTEM_CHANGE_DELAY=5
+
+networks:
+  lan:
+    # The explicit name is load-bearing, not cosmetic. A container on two networks
+    # gets ONE default route, and Docker Engine before v28 (DSM ships 24.x, no
+    # gw_priority yet) picks the network whose name sorts first. Caddy's default
+    # route has to be the LAN one -- replies to router-forwarded internet traffic
+    # would otherwise leave via the bridge, get NATed to the NAS's address, and the
+    # connection dies -- and "acq-lan" sorts ahead of "acquisitions_default".
+    # Verify after any change: `docker exec caddy ip route` must say
+    # "default via <your router>".
+    name: acq-lan
+    driver: macvlan
+    driver_opts:
+      # eth0 on a stock DSM install; ovs_eth0 if Virtual Machine Manager has turned
+      # on Open vSwitch. `ip -br addr` on the NAS shows which one holds the LAN IP.
+      parent: ${LAN_PARENT_IFACE:-eth0}
+    ipam:
+      config:
+        - subnet: ${LAN_SUBNET}
+          gateway: ${LAN_GATEWAY}

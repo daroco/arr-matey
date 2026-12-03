@@ -35,6 +35,7 @@ class Poller:
         self._tick = 0
         self._env_mtime = cfg.env_mtime()
         self._notify_task = None
+        self.jobs = None   # set by main.create_app once the JobRunner exists
 
     async def poll_once(self):
         # Tier B (torrent clients) at 2x the base interval, tier C (history/requests)
@@ -103,7 +104,7 @@ class Poller:
 
         async def run():
             try:
-                await sweep.run_sweep(snap, self.cfg, self.db, notify=True)
+                await sweep.run_sweep(snap, self.cfg, self.db, notify=True, jobs=self.jobs)
             except Exception:
                 log.exception("notification sweep failed")
 

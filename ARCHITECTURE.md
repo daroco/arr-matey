@@ -12,6 +12,12 @@ alternative; see README's Local mode section. Only one mode is active in a given
 deployment. **Diagram 8** (the dashboard) is mode-aware and shown for `seedbox` mode,
 noting where `local` mode collapses two stages into one.
 
+**The diagrams are host-agnostic.** The same flows hold on all three deployment targets
+(Windows + Docker Desktop, a Synology NAS via `compose.nas.yml`, and a Linux PC that
+mounts the NAS over NFS via `compose.pc.yml`); what changes between them is where Caddy
+gets its address and where the dashboard and scripts run, covered in README's NAS and
+Linux PC sections.
+
 **Color key, used consistently below:** 🟧 private tracker path (qBittorrent, Hit & Run
 compliance) · 🟦 public tracker path (Transmission, peer discovery on).
 
@@ -164,25 +170,33 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    PH["Pi-hole: Local DNS records"] -.->|"resolves *.correll.tv to the LAN IP"| DEV["Any device on the LAN"]
+    PH["Pi-hole: Local DNS records<br/>(NAS: its own macvlan IP; Windows: desktop container)"] -.->|"resolves *.correll.tv to Caddy's IP"| DEV["Any device on the LAN"]
     DEV -->|http://sonarr.correll.tv| CD["Caddy :80"]
     DEV -->|http://radarr.correll.tv| CD
     DEV -->|http://prowlarr.correll.tv| CD
     DEV -->|http://bazarr.correll.tv| CD
     DEV -->|http://correll.tv| CD
     DEV -->|http://watch.correll.tv| CD
+    DEV -->|http://games.correll.tv| CD
+    DEV -->|http://ntfy.correll.tv| CD
     CD --> SO2["sonarr:8989"]
     CD --> RA2["radarr:7878"]
     CD --> PR2["prowlarr:9696"]
     CD --> BZ2["bazarr:6767"]
     CD --> JS2["jellyseerr:5055"]
     CD --> JF2["host.docker.internal:8096"]
+    CD --> RM2["romm:8080"]
+    CD --> NT2["ntfy:8086"]
 
     CF["Cloudflare: public A records"] -.->|"resolves watch/apex.correll.tv to the WAN IP"| PHONE["Any device off-LAN"]
     PHONE -->|"https://watch.correll.tv (router forwards :443 only)"| CD2["Caddy :443<br/>real Let's Encrypt certs, DNS-01"]
     PHONE -->|"https://correll.tv"| CD2
+    PHONE -->|"https://games.correll.tv"| CD2
+    PHONE -->|"https://ntfy.correll.tv (push subscriptions)"| CD2
     CD2 --> JF2
     CD2 --> JS2
+    CD2 --> RM2
+    CD2 --> NT2
 
     class CF,PHONE,CD2 public
     classDef public fill:#e4e8fb,stroke:#4b5fbd,color:#26305c,stroke-width:2px;
@@ -194,8 +208,10 @@ flowchart TD
 > public routes possible at all: Let's Encrypt can't issue a certificate for a name that
 > doesn't resolve publicly, which a made-up TLD or a Pi-hole-only record never would.
 >
-> `watch.correll.tv` and bare `correll.tv` are deliberately the only hostnames with
-> public DNS records — the same two the Caddyfile's `rate_limit` blocks apply to
+> `watch.correll.tv`, bare `correll.tv`, `stats.correll.tv`, `games.correll.tv` (RomM, the
+> retro game library) and `ntfy.correll.tv` (the self-hosted push server) are deliberately
+> the only hostnames with public DNS records — the same five the Caddyfile's `rate_limit`
+> blocks apply to
 > (`jellyseerr.correll.tv` used to be a third, pre-rename leftover pointed at the same
 > Seerr backend as bare `correll.tv` — retired as redundant). Every other `*.correll.tv`
 > name only exists in Pi-hole's local records

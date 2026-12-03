@@ -16,6 +16,10 @@ SYNC_OK_RE = re.compile(r"sync OK: (.+) -> (.+)$")
 SYNC_FAILED_RE = re.compile(r"sync FAILED \(exit (\d+)\): (.+) -> (.+) -- see")
 
 
+NON_CONTENT_DIRS = {"subs", "sub", "subtitles", "sample", "samples", "proof"}
+PART_RE = re.compile(r"\.part(\d+)$")
+
+
 def staging_path_for(torrent_name, staging_root):
     """A finished torrent's content usually lands as either a single file or a
     directory named after the torrent under the staging root -- check both."""
@@ -84,8 +88,18 @@ def find_unextracted_rars(torrent_name, staging_root):
     for d in dirs_to_check:
         if not d.is_dir():
             continue
+        if d != root and d.name.lower() in NON_CONTENT_DIRS:
+            continue   # Subs/, Sample/, Proof/: never the release's video
         for rar in d.glob("*.rar"):
             stem = rar.stem.lower()
+            # New-style multi-part sets name every volume .rar (name.part01.rar,
+            # name.part02.rar, ...). Only the first is an archive to open; the rest
+            # are its continuation, and 7-Zip follows them by itself.
+            part = PART_RE.search(stem)
+            if part:
+                if int(part.group(1)) != 1:
+                    continue
+                stem = stem[:part.start()]
             already_extracted = any(
                 f.stem.lower() == stem and f.suffix.lower() in VIDEO_EXTS for f in d.iterdir()
             )

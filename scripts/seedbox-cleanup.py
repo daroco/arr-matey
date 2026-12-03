@@ -38,8 +38,11 @@ _CONFIG_ROOT = Path(_env["CONFIG_ROOT"])
 SONARR_CONFIG = _CONFIG_ROOT / "sonarr" / "config.xml"
 RADARR_CONFIG = _CONFIG_ROOT / "radarr" / "config.xml"
 LOG_PATH = _CONFIG_ROOT / "seedbox-cleanup.log"
-SONARR_BASE = "http://localhost:8989"
-RADARR_BASE = "http://localhost:7878"
+# Same *_BASE_URL override provision.py and dashboard/config.py honour: localhost is
+# right when this runs as a host process (Windows), the service name when it runs
+# inside the dashboard container (NAS) -- see .env.example's NAS block.
+SONARR_BASE = _env.get("SONARR_BASE_URL") or "http://localhost:8989"
+RADARR_BASE = _env.get("RADARR_BASE_URL") or "http://localhost:7878"
 HISTORY_PAGE_SIZE = 250
 REQUEST_TIMEOUT = 60
 TRANSMISSION_HANDSHAKE_ATTEMPTS = 3
@@ -140,7 +143,8 @@ def fetch_imported_hashes(base_url, api_key):
 
 def cleanup_qbittorrent(cfg, imported_hashes):
     for t in qbt_get_torrents(cfg, cfg.ratio_category):
-        if t["state"] != "pausedUP":
+        # qBittorrent 5 renamed pausedUP to stoppedUP; accept both.
+        if t["state"] not in ("pausedUP", "stoppedUP"):
             continue
         h = t["hash"].lower()
         name = t["name"]
