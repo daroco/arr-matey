@@ -27,6 +27,8 @@ side, stdlib only, reads .env itself (same shape as update-images.py). Linux tar
 """
 import argparse
 import json
+import os
+import re
 import subprocess
 import sys
 import urllib.request
@@ -36,6 +38,7 @@ REPO = Path(__file__).resolve().parent.parent
 FFMPEG = "/usr/lib/jellyfin-ffmpeg/ffmpeg"
 HELPER = "subs-to-srt-ffmpeg"
 ENGLISH = {"eng", "en", "english"}
+FONT_TAG = re.compile(r"</?font\b[^>]*>", re.I)
 TEXT = {"subrip", "srt", "webvtt", "vtt", "mov_text", "text"}
 STYLED = {"ass", "ssa"}
 
@@ -76,6 +79,15 @@ def pick_track(streams):
 
     full = [m for m in styled if not forced(m)]
     return (full[0], False) if full else (styled[0], True)
+
+
+def clean(path, uid, gid):
+    """ffmpeg carries ASS styling over as <font face=.. size=.. color=..> on every line.
+    Players that honour it show oversized or oddly coloured text, so it goes; italics,
+    bold and {an8}-style positioning stay."""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    path.write_text(FONT_TAG.sub("", text), encoding="utf-8")
+    os.chown(str(path), uid, gid)
 
 
 def host_path(container_path, env):
@@ -142,6 +154,8 @@ def main():
             p = subprocess.run(["docker", "exec", HELPER, FFMPEG, "-nostdin", "-v", "error", "-y", "-i", str(video),
                                 "-map", f"0:{idx}", "-c:s", "srt", "-f", "srt", str(tmp)],
                                capture_output=True, text=True, timeout=600)
+            if p.returncode == 0 and tmp.exists():
+                clean(tmp, int(env.get("PUID", "1000")), int(env.get("PGID", "1000")))
             ok = p.returncode == 0 and tmp.exists() and tmp.stat().st_size > 0 and \
                 subprocess.run(["docker", "exec", HELPER, "mv", "-n", str(tmp), str(out)]).returncode == 0
             if not ok:
