@@ -23,6 +23,7 @@ throwaway container; nothing else is touched. Host side, stdlib only. Linux targ
 """
 import argparse
 import json
+import re
 import subprocess
 import sys
 import time
@@ -34,6 +35,7 @@ IMAGE = "acq-mkvtoolnix"
 HELPER = "subs-defaults-mkvtoolnix"
 ENGLISH = {"eng", "en", "english"}
 JF_TEXT = {"subrip", "srt", "webvtt", "vtt", "mov_text", "text"}
+CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 MKV_TEXT = {"S_TEXT/UTF8", "S_TEXT/ASCII", "S_TEXT/WEBVTT"}
 
 
@@ -135,17 +137,21 @@ def main():
     changed, clean, failed = 0, 0, []
     try:
         for n, (item_id, path) in enumerate(todo, 1):
-            tracks = None
+            tracks, err = None, ""
             for _attempt in range(3):   # the first exec can race the helper's start
                 ident = subprocess.run(["docker", "exec", HELPER, "mkvmerge", "-J", path],
-                                       capture_output=True, text=True, timeout=300)
+                                       capture_output=True, timeout=300)
+                # A track name in a legacy encoding comes through as raw bytes and
+                # control characters, which is not valid JSON; only the flags matter here.
+                out = CONTROL.sub("", ident.stdout.decode("utf-8", errors="replace"))
+                err = ident.stderr.decode("utf-8", errors="replace").strip()
                 try:
-                    tracks = json.loads(ident.stdout).get("tracks", [])
+                    tracks = json.loads(out).get("tracks", [])
                     break
                 except ValueError:
                     time.sleep(2)
             if tracks is None:
-                failed.append(f"{Path(path).name}: mkvmerge could not read it: {ident.stderr.strip()[-150:]}")
+                failed.append(f"{Path(path).name}: mkvmerge could not read it: {err[-150:]}")
                 continue
             edits = plan(tracks)
             if not edits:
