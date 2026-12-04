@@ -244,7 +244,12 @@ hand-made profiles exist for the cases that doesn't fit. Neither is created by
   is in. Used to shrink shows that were SD originally but arrived as 1080p upscales
   (Rugrats at 1.3 GB/episode, Scrubs at 2.7). Pair it with an explicit grab of the
   release you actually want: among equal ranks Sonarr picks by seeders, not size, so an
-  automatic search can land a 20 GB DVD remux as happily as a 6 GB encode.
+  automatic search can land a 20 GB DVD remux as happily as a 6 GB encode. Two details
+  learned the hard way: within 1080p, Bluray ranks *above* WEB (DVD upscales are labelled
+  Bluray-1080p, and the files they replace are mostly WEBRips), and the HEVC custom format
+  scores 60 against H.264's 50 -- otherwise the x265 pack you grabbed is rejected as "not a
+  Custom Format upgrade". A pack Sonarr already blocked is not re-evaluated after a profile
+  change; import it from Activity > Queue > Manual Import.
 
 A reboot or revival that shares the title gets an ignore-the-year release profile plus a
 tag on the original series (`no-2026-revival` for Scrubs, `no-2021-reboot` for Rugrats):
