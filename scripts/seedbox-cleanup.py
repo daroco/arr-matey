@@ -88,9 +88,12 @@ def qbt_get_torrents(cfg, category):
 
 
 def qbt_delete_torrent(cfg, hash_):
+    # Form body, not query string: the seedbox's qBittorrent answers 400 Bad Request to
+    # POST parameters in the URL. Seen live from 2026-12-01: every run died on its first
+    # delete, and ~670 GB of finished torrents piled up on the seedbox.
     r = requests.post(
         f"https://{cfg.seedbox_host}/qbittorrent/api/v2/torrents/delete",
-        params={"hashes": hash_, "deleteFiles": "true"},
+        data={"hashes": hash_, "deleteFiles": "true"},
         headers={"Authorization": f"Basic {cfg.basic_auth}"},
         timeout=REQUEST_TIMEOUT,
     )
@@ -141,40 +144,86 @@ def fetch_imported_hashes(base_url, api_key):
     }
 
 
-def cleanup_qbittorrent(cfg, imported_hashes):
+def imported_by_download_id(base_url, api_key, hash_):
+    """Has this one torrent been imported, at any time? Sonarr/Radarr filter history by
+    downloadId exactly as they stored it, which is the infohash in UPPERCASE (a
+    lowercase query matches nothing)."""
+    r = requests.get(
+        f"{base_url}/api/v3/history",
+        params={"downloadId": hash_.upper(), "pageSize": 1000},
+        headers={"X-Api-Key": api_key},
+        timeout=REQUEST_TIMEOUT,
+    )
+    r.raise_for_status()
+    return any(rec.get("eventType") == "downloadFolderImported" for rec in r.json().get("records", []))
+
+
+class ImportCheck:
+    """hash -> imported? The recent-history window answers most torrents in one call per
+    app; anything older (a season pack imported weeks ago that only now reached its seed
+    target) is looked up by its own downloadId. Without that fallback such torrents were
+    never cleaned up at all."""
+
+    def __init__(self, apps):
+        self.apps = apps   # [(base_url, api_key)]
+        self.recent = set()
+        for base, key in apps:
+            self.recent |= fetch_imported_hashes(base, key)
+        self._cache = {}
+
+    def __call__(self, hash_):
+        h = hash_.lower()
+        if h in self.recent:
+            return True
+        if h not in self._cache:
+            self._cache[h] = any(imported_by_download_id(base, key, h) for base, key in self.apps)
+        return self._cache[h]
+
+
+def _delete(client, name, h, fn, failures):
+    log.info(f"{client}: DELETE '{name}' (hash {h}) -- stopped at seed target, confirmed imported")
+    if DRY_RUN:
+        return
+    try:
+        fn()
+    except Exception as e:   # one bad torrent must not block every other one
+        log.error(f"{client}: delete of '{name}' (hash {h}) failed: {e}")
+        failures.append(name)
+
+
+def cleanup_qbittorrent(cfg, is_imported, failures):
     for t in qbt_get_torrents(cfg, cfg.ratio_category):
         # qBittorrent 5 renamed pausedUP to stoppedUP; accept both.
         if t["state"] not in ("pausedUP", "stoppedUP"):
             continue
         h = t["hash"].lower()
         name = t["name"]
-        if h in imported_hashes:
-            log.info(f"qBittorrent: DELETE '{name}' (hash {h}) -- paused at seed target, confirmed imported")
-            if not DRY_RUN:
-                qbt_delete_torrent(cfg, t["hash"])
+        if is_imported(h):
+            _delete("qBittorrent", name, h, lambda: qbt_delete_torrent(cfg, t["hash"]), failures)
         else:
             log.info(f"qBittorrent: skip '{name}' (hash {h}) -- paused at seed target but not yet confirmed imported")
 
 
-def cleanup_transmission(cfg, imported_hashes):
+def cleanup_transmission(cfg, is_imported, failures):
     for t in transmission_get_torrents(cfg):
         if t["status"] != 0:  # 0 = stopped; assumes nothing here is manually paused by hand
             continue
         h = t["hashString"].lower()
         name = t["name"]
-        if h in imported_hashes:
-            log.info(f"Transmission: DELETE '{name}' (hash {h}) -- stopped at seed target, confirmed imported")
-            if not DRY_RUN:
-                transmission_delete_torrent(cfg, t["id"])
+        if is_imported(h):
+            _delete("Transmission", name, h, lambda: transmission_delete_torrent(cfg, t["id"]), failures)
         else:
             log.info(f"Transmission: skip '{name}' (hash {h}) -- stopped but not yet confirmed imported")
 
 
 def main():
     cfg = Config()
-    imported = fetch_imported_hashes(SONARR_BASE, cfg.sonarr_key) | fetch_imported_hashes(RADARR_BASE, cfg.radarr_key)
-    cleanup_qbittorrent(cfg, imported)
-    cleanup_transmission(cfg, imported)
+    is_imported = ImportCheck([(SONARR_BASE, cfg.sonarr_key), (RADARR_BASE, cfg.radarr_key)])
+    failures = []
+    cleanup_qbittorrent(cfg, is_imported, failures)
+    cleanup_transmission(cfg, is_imported, failures)
+    if failures:
+        raise RuntimeError(f"{len(failures)} delete(s) failed: {', '.join(failures[:5])}")
 
 
 if __name__ == "__main__":
