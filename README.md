@@ -227,6 +227,29 @@ one SQLite transaction. On a 6,000-file library over SMR that held the database 
 minutes and every concurrent API call (including provision.py's next step) failed with
 `database is locked`. provision.py is idempotent, so just re-run it once Sonarr settles.
 
+### Quality profiles beyond "Any"
+
+Every series defaults to Sonarr's **Any** profile, which (as configured here) allows only
+DVD and 1080p, with the cutoff at DVD: nothing is ever upgraded once a file exists. Two
+hand-made profiles exist for the cases that doesn't fit. Neither is created by
+`provision.py`, which only scores custom formats on them like on every other profile:
+
+- **Any + 720p/SD**: Any plus every 720p and SD quality, same ranking (1080p still wins
+  when it exists). For shows whose older seasons were never released in 1080p: BattleBots'
+  first two seasons only exist as 720p/SD TV captures, so on Any they sat "missing"
+  forever, every release rejected as `not wanted in profile`.
+- **Compact**: the same qualities ranked *small-first*: DVD and SD above 720p above 1080p,
+  cutoff at the lowest SD rank. A smaller release then counts as an **upgrade**, so Sonarr
+  grabs it and replaces the big file on import by itself, and stops once any SD/DVD file
+  is in. Used to shrink shows that were SD originally but arrived as 1080p upscales
+  (Rugrats at 1.3 GB/episode, Scrubs at 2.7). Pair it with an explicit grab of the
+  release you actually want: among equal ranks Sonarr picks by seeders, not size, so an
+  automatic search can land a 20 GB DVD remux as happily as a 6 GB encode.
+
+A reboot or revival that shares the title gets an ignore-the-year release profile plus a
+tag on the original series (`no-2026-revival` for Scrubs, `no-2021-reboot` for Rugrats):
+the 2021 Rugrats packs parse as the 1991 show and would otherwise be grabbed for it.
+
 ## 4. Wire the *arr apps together
 
 1. **Prowlarr** (`:9696`): add indexers under **Indexers > +**. Built-in list includes
