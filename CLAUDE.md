@@ -307,7 +307,11 @@ there by design -- the arr apps' native Jellyfin connection is the only library-
 Only one host may run the stack at a time (same Caddy IP, same databases).
 `scripts/matey.py` (installed as `matey` on that box) is a host-side terminal status board
 -- Jellyfin streams, CPU/GPU, network, storage, containers; `matey --once` over SSH is the
-quickest read of the machine's state. The playback custom formats in `provision.py` are
+quickest read of the machine's state. The PC's own monitor runs it full-colour under kmscon
+via `scripts/matey-screen.service` (tty1, no shell, rotated upside-down; README "matey on
+the box's own screen") -- the bare console's ASCII look is `TERM=linux`, not a bug. The
+PC has no USB-C video output (the GPU lacks the port, the board's is data-only), so that
+screen is HDMI plus a wall charger. The playback custom formats in `provision.py` are
 sized for this GPU host (HEVC/10-bit/HDR neutral, AV1 rejected); the stricter no-GPU
 policy is described in its comment.
 
@@ -326,6 +330,15 @@ unittest discover -s tests` covers these (7-Zip and Jellyfin are faked).
 `scripts/update-images.py` (host cron, Mondays 09:30 UTC) is the only thing that updates
 containers: pulls, rebuilds `caddy`/`dashboard`, recreates only what changed, skips
 `UPDATE_SKIP` (Jellyfin), and defers Caddy while someone is watching.
+
+**Subtitles are English plain text by policy** (README "Subtitles"): Bazarr fetches SRTs
+(embedded ASS/PGS/VobSub deliberately don't count), `scripts/subs-to-srt.py` extracts
+ASS-only English to `.en.srt`, `scripts/subs-defaults.py` re-flags MKV default tracks in
+place, non-admin Jellyfin users are `eng`/Smart and the admin `eng`/Always. ASS or image
+subs force a burn-in transcode on TV clients -- suspect that first when one title stutters.
+**Never run either script library-wide while someone is watching:** each changed item
+triggers a Jellyfin refresh, which queues Intro Skipper's all-core ffmpeg analysis, and
+that lagged live playback twice. Run them overnight.
 
 ## Repo-specific skills
 

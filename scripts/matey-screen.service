@@ -1,0 +1,30 @@
+# matey on the Linux PC's own monitor, full colour and Unicode, via kmscon
+# (README "matey on the box's own screen"). Install:
+#
+#   sudo apt install kmscon fonts-dejavu-core fonts-noto-core fonts-noto-cjk
+#   sudo install -m644 scripts/matey-screen.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl mask getty@tty1.service && sudo systemctl stop getty@tty1.service
+#   sudo systemctl enable --now matey-screen.service
+#
+# Undo: disable --now matey-screen, unmask getty@tty1, start getty@tty1.
+# The user (dc), font size and rotation below are this box's; change them to suit.
+[Unit]
+Description=matey status board on the server's own screen (kmscon, tty1)
+After=systemd-user-sessions.service systemd-logind.service docker.service
+Conflicts=getty@tty1.service
+After=getty@tty1.service
+
+[Service]
+# No login and no shell: the screen only ever runs matey, as dc. Quitting it (q or
+# Ctrl-C) just restarts it. A normal login is still on Ctrl+Alt+F2.
+# --term matters: kmscon's default TERM is "linux", which makes matey go ASCII.
+# --rotate=upside-down because the monitor is mounted that way up.
+ExecStart=/usr/bin/kmscon --vt=tty1 --seats=seat0 --term=xterm-256color --rotate=upside-down \
+    "--font-name=DejaVu Sans Mono" --font-size=14 \
+    --login -- /usr/sbin/runuser -u dc -- /usr/bin/env LANG=C.UTF-8 TERM=xterm-256color /usr/local/bin/matey
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

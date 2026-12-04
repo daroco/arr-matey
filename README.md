@@ -1785,6 +1785,93 @@ It runs on the host, not in a container, because it reads the host (psutil, `nvi
 console, which has no emoji or box-drawing glyphs to speak of, it switches to an ASCII
 look by itself (`--plain` forces it).
 
+#### `matey` on the box's own screen (kmscon)
+
+Over SSH `matey` looks right because your desktop's terminal draws it. The server's own
+monitor is the bare Linux text console (`TERM=linux`): a few hundred glyphs and 16
+colours, so `matey` drops to ASCII there. `kmscon` is a replacement console that
+renders real fonts in 256 colours without a desktop, and `scripts/matey-screen.service`
+runs `matey` in it on tty1 at boot (install steps are in the file's header):
+
+- tty1 shows only `matey`, as the unprivileged user, with no login and no shell. `q` or
+  Ctrl+C restarts it, so a keyboard on the box never reaches a prompt. A normal login is
+  on Ctrl+Alt+F2.
+- `--term=xterm-256color` is load-bearing: kmscon's default `TERM` is `linux`, which is
+  exactly what makes `matey` go ASCII.
+- Size and orientation are flags on the unit (`--font-size`, `--rotate=normal|right|
+  upside-down|left`). On a keyboard plugged into the box, Ctrl+Plus/Minus and
+  Win+Plus/Minus change them until the next restart.
+- The NVIDIA driver must have `nvidia_drm.modeset=Y` (the default on current drivers;
+  `cat /sys/module/nvidia_drm/parameters/modeset`).
+
+The monitor on the reference PC is a small USB-C portable display. The RTX 2070 Super
+there (Gigabyte, 3x DP + HDMI) has no USB-C video port, and the Z170 board's USB-C
+(ASMedia ASM1142) carries data only and too little power for the screen. So video goes
+over HDMI and the screen is powered from a wall charger. One cable would need a
+DisplayPort-*source*-to-USB-C cable, and most USB-C/DP cables only work the other way.
+
+---
+
+## Subtitles: English, plain text, never burned in
+
+Goal: every movie and episode has English subtitles that every Jellyfin client can show
+**without re-encoding the video**. Only plain text qualifies. SRT (and WebVTT) is drawn
+by the player itself on every client. ASS/SSA is styled text that most TV apps can't
+render, and PGS/VobSub are pictures. For either of those, Jellyfin burns the subtitles
+into the picture, which means a full video transcode (`TranscodeReasons:
+SubtitleCodecNotSupported`). That is what made an episode stutter on the living-room
+projector, not the network.
+
+Four pieces, each covering a different gap:
+
+1. **Bazarr** (`bazarr.<domain>`, LAN only) downloads missing English SRTs. One language
+   profile, "English" (id 1), is the default for new series and movies and is assigned to
+   every existing one. Embedded ASS, PGS and VobSub are set to *not count* as having
+   English (`ignore_ass_subs` / `ignore_pgs_subs` / `ignore_vobsub_subs`), so those items
+   still get a text SRT. Providers: OpenSubtitles.com (a VIP account; set up in Bazarr's
+   own UI, credentials live in its `config.yaml`) and TVSubtitles. New downloads are
+   covered from here on with nothing else to run.
+2. **`scripts/subs-to-srt.py`** handles items whose only English subtitles are an embedded
+   ASS track. It extracts that track to `<video>.en.srt` (`.en.forced.srt` for signs-only)
+   with jellyfin-ffmpeg in a throwaway container, strips ffmpeg's `<font>` styling, and
+   never overwrites anything or touches the video.
+3. **`scripts/subs-defaults.py`** handles MKVs whose default-flagged subtitle track is the
+   wrong one (ASS, PGS, foreign, forced-only). It flags the first English plain-text
+   track as default and clears the flag everywhere else with `mkvpropedit`, a few bytes in
+   the header with no remux. It reads the real track list with `mkvmerge -J` first, and
+   falls back to Jellyfin's own track list for the odd file whose track names mkvmerge
+   can't print. An external SRT needs no flag: Jellyfin ranks it ahead of embedded tracks
+   once none of those claims the default.
+4. **Jellyfin user settings:** every user except the admin is on subtitle language
+   `eng` + mode **Smart** (subtitles only when the audio isn't English). The admin's
+   account stays on **Always**.
+
+Both scripts run host side on the Linux PC (stdlib only, read `.env`) and take
+`--dry-run` and `--limit N`:
+
+```bash
+sudo python3 scripts/subs-to-srt.py --dry-run
+sudo python3 scripts/subs-defaults.py --dry-run
+```
+
+> **Run them when nobody is watching.** Neither script is heavy itself, but after each
+> changed item it asks Jellyfin to refresh that item, and the refresh queues the Intro
+> Skipper plugin's ffmpeg `blackframe` analysis (all CPU cores plus NAS reads). Hundreds
+> of refreshes back to back made live playback lag twice. Schedule a library-wide pass
+> overnight, for example a one-off
+> `sudo systemd-run --unit=subs-overnight --on-calendar="<date> 05:00:00 UTC" -p RuntimeMaxSec=21600 --working-directory=/opt/acquisitions /bin/sh -c "python3 -u scripts/subs-to-srt.py; python3 -u scripts/subs-defaults.py"`,
+> then check `journalctl -u subs-overnight`.
+
+Left alone on purpose:
+- **Non-English tracks *inside* video files.** Removing them means rewriting every file
+  (terabytes). With the default flag cleared and every user on English, they're never
+  picked automatically.
+- **Image-only English subtitles** that Bazarr can't find a text version of. Those would
+  need OCR.
+
+Foreign *external* subtitle files were moved out of the library, not deleted, to
+`${CONFIG_ROOT}/subs-removed/`.
+
 ---
 
 ## Updating a container in place (e.g. Pi-hole)
