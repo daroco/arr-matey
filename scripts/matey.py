@@ -117,6 +117,7 @@ class State:
         self.tx_hist = deque(maxlen=60)
         self.net_total = (0, 0)
         self.gpu = None
+        self.gpu_error = None
         self.sessions = None     # None = not asked yet / unreachable
         self.jf_error = ""
         self.jf_info = {}
@@ -218,9 +219,16 @@ def collect_gpu(st):
         if not shutil.which("nvidia-smi"):
             return
         out = run(["nvidia-smi", f"--query-gpu={fields}", "--format=csv,noheader,nounits"]).strip()
-        if out:
-            vals = [v.strip() for v in out.splitlines()[0].split(",")]
-            st.gpu = dict(zip(fields.split(","), vals))
+        if not out:
+            return
+        vals = [v.strip() for v in out.splitlines()[0].split(",")]
+        if len(vals) == len(fields.split(",")):
+            st.gpu, st.gpu_error = dict(zip(fields.split(","), vals)), None
+        else:
+            # nvidia-smi printed an error instead of the CSV row. Seen live: "Failed to
+            # initialize NVML: Driver/library version mismatch" after unattended-upgrades
+            # replaced the driver's userspace libraries under a loaded kernel module.
+            st.gpu, st.gpu_error = None, out.splitlines()[0][:70]
     return tick
 
 
@@ -436,7 +444,7 @@ def mood(st, cfg, issues):
     n = len(st.sessions or [])
     transcodes = sum(1 for s in st.sessions or []
                      if (s.get("TranscodingInfo") or {}).get("IsVideoDirect") is False)
-    gpu_temp = float(st.gpu["temperature.gpu"]) if st.gpu and st.gpu["temperature.gpu"].replace(".", "").isdigit() else 0
+    gpu_temp = float(st.gpu["temperature.gpu"]) if st.gpu and st.gpu.get("temperature.gpu", "").replace(".", "").isdigit() else 0
     if issues:
         return f("sad"), ROSE, issues[0] + (f"  (+{len(issues) - 1} more)" if len(issues) > 1 else "")
     if (st.cpu_temp or 0) > 88 or gpu_temp > 85:
@@ -578,6 +586,8 @@ def render_mem_gpu(st, cfg):
         foot.append(f"{num('temperature.gpu'):.0f}°C", style=heat(num("temperature.gpu")))
         foot.append(f"   {num('power.draw'):.0f} W   {int(num('encoder.stats.sessionCount'))} encode session(s)", style=DIM)
         return panel(Group(t, Text(""), foot), "memory + gpu", MINT, cfg)
+    if st.gpu_error:
+        return panel(Group(t, Text(""), Text("gpu: " + st.gpu_error, style="bold red")), "memory + gpu", MINT, cfg)
     return panel(t, "memory", MINT, cfg)
 
 
