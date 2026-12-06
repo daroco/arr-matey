@@ -1821,14 +1821,31 @@ colours, so `matey` drops to ASCII there. `kmscon` is a replacement console that
 renders real fonts in 256 colours without a desktop, and `scripts/matey-screen.service`
 runs `matey` in it on tty1 at boot (install steps are in the file's header):
 
-- tty1 shows only `matey`, as the unprivileged user, with no login and no shell. `q` or
-  Ctrl+C restarts it, so a keyboard on the box never reaches a prompt. A normal login is
-  on Ctrl+Alt+F2.
+- It starts by itself at every boot (`matey-screen.service`, enabled), as the unprivileged
+  user, with no login and no shell. `q` or Ctrl+C only restarts it (3 s later), so a
+  keyboard on the box never reaches a prompt through tty1.
 - `--term=xterm-256color` is load-bearing: kmscon's default `TERM` is `linux`, which is
   exactly what makes `matey` go ASCII.
 - Size and orientation are flags on the unit (`--font-size`, `--rotate=normal|right|
-  upside-down|left`). On a keyboard plugged into the box, Ctrl+Plus/Minus and
-  Win+Plus/Minus change them until the next restart.
+  upside-down|left`). On a keyboard plugged into the box, Ctrl+Plus/Minus changes the
+  size and Win+Plus/Minus rotates, until the next restart.
+- The same rotation and font are also set for every *other* kmscon console in
+  `/etc/kmscon/kmscon.conf` (`rotate=upside-down`, `font-name=DejaVu Sans Mono`,
+  `font-size=14`), so the login on tty2 is the right way up on the upside-down monitor.
+  Not in the repo; recreate it on a reinstall.
+- tty1's normal logins are masked: `getty@tty1`, plus kmscon's own `kmsconvt@tty1` /
+  `autovt@tty1`. Masking only getty works until the next reboot, when kmscon's login takes
+  the display first and `matey` loops on `Cannot set drm master` behind a login prompt.
+
+**Getting a shell on the box itself** (keyboard plugged into the PC):
+
+| You want | Do |
+|---|---|
+| A login, `matey` keeps running | **Ctrl+Alt+F2** (F3–F6 work too). Log in as `dc`. **Ctrl+Alt+F1** goes back to `matey`. |
+| `matey` off until the next reboot | from that login: `sudo systemctl stop matey-screen`. Start it again with `sudo systemctl start matey-screen`. |
+| `matey` off for good, plain console back on tty1 | `sudo systemctl disable --now matey-screen && sudo systemctl unmask getty@tty1 kmsconvt@tty1 autovt@tty1 && sudo systemctl start getty@tty1` |
+| The box boots but no console works (kmscon broken) | at the GRUB menu press `e`, add `systemd.mask=matey-screen.service` to the `linux` line, Ctrl+X. One boot only. If every VT is broken, also add `systemd.unit=multi-user.target` and log in over SSH. |
+| No keyboard handy | `ssh dc@192.168.86.49`: none of this touches SSH. |
 - The NVIDIA driver must have `nvidia_drm.modeset=Y` (the default on current drivers;
   `cat /sys/module/nvidia_drm/parameters/modeset`).
 

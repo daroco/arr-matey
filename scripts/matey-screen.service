@@ -7,11 +7,17 @@
 #   sudo systemctl mask getty@tty1.service kmsconvt@tty1.service autovt@tty1.service
 #   sudo systemctl stop getty@tty1.service kmsconvt@tty1.service
 #   sudo systemctl enable --now matey-screen.service
+#   then add these three lines to /etc/kmscon/kmscon.conf:
+#     rotate=upside-down
+#     font-name=DejaVu Sans Mono
+#     font-size=14
+#     (the other consoles -- the Ctrl+Alt+F2 login -- read that file, not this unit)
 #
 # The kmscon package ships its own login (kmsconvt@, also autovt@): masking only getty
 # survives until the next reboot, when that login grabs tty1's display first and matey
 # loops on "Cannot set drm master" behind a login prompt (seen 2026-12-06).
 # Undo: disable --now matey-screen, unmask all three, start getty@tty1.
+# Escape to a shell on the box: Ctrl+Alt+F2 (README table under "matey on the box's own screen").
 # The user (dc), font size and rotation below are this box's; change them to suit.
 [Unit]
 Description=matey status board on the server's own screen (kmscon, tty1)

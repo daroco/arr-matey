@@ -309,7 +309,8 @@ Only one host may run the stack at a time (same Caddy IP, same databases).
 -- Jellyfin streams, CPU/GPU, network, storage, containers; `matey --once` over SSH is the
 quickest read of the machine's state. The PC's own monitor runs it full-colour under kmscon
 via `scripts/matey-screen.service` (tty1, no shell, rotated upside-down; README "matey on
-the box's own screen") -- the bare console's ASCII look is `TERM=linux`, not a bug. The
+the box's own screen") -- the bare console's ASCII look is `TERM=linux`, not a bug. A shell on the box itself is Ctrl+Alt+F2 (tty1 has no login at all,
+on purpose); README has the stop/disable/GRUB-escape table. The
 PC has no USB-C video output (the GPU lacks the port, the board's is data-only), so that
 screen is HDMI plus a wall charger. The NVIDIA driver is excluded from unattended-upgrades
 (`/etc/apt/apt.conf.d/51unattended-upgrades-nvidia`): an automatic driver update on
