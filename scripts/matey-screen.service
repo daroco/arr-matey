@@ -4,10 +4,14 @@
 #   sudo apt install kmscon fonts-dejavu-core fonts-noto-core fonts-noto-cjk
 #   sudo install -m644 scripts/matey-screen.service /etc/systemd/system/
 #   sudo systemctl daemon-reload
-#   sudo systemctl mask getty@tty1.service && sudo systemctl stop getty@tty1.service
+#   sudo systemctl mask getty@tty1.service kmsconvt@tty1.service autovt@tty1.service
+#   sudo systemctl stop getty@tty1.service kmsconvt@tty1.service
 #   sudo systemctl enable --now matey-screen.service
 #
-# Undo: disable --now matey-screen, unmask getty@tty1, start getty@tty1.
+# The kmscon package ships its own login (kmsconvt@, also autovt@): masking only getty
+# survives until the next reboot, when that login grabs tty1's display first and matey
+# loops on "Cannot set drm master" behind a login prompt (seen 2026-12-06).
+# Undo: disable --now matey-screen, unmask all three, start getty@tty1.
 # The user (dc), font size and rotation below are this box's; change them to suit.
 [Unit]
 Description=matey status board on the server's own screen (kmscon, tty1)
