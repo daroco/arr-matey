@@ -472,8 +472,8 @@ services:
     restart: unless-stopped
 
   # Audiobookshelf: audiobook + podcast server (phone apps with offline downloads,
-  # per-user progress sync). Same shape as ntfy: http://books.${DOMAIN} on the LAN,
-  # https://books.${DOMAIN} publicly so the apps work away from home; its own login
+  # per-user progress sync). Same shape as ntfy: http://listen.${DOMAIN} on the LAN,
+  # https://listen.${DOMAIN} publicly so the apps work away from home; its own login
   # gates everything. Runs as PUID/PGID on a non-privileged port (PORT=13378, its
   # default outside Docker). config/ (SQLite) and metadata/ (covers, cache) live under
   # ${CONFIG_ROOT}, which is local disk on the PC -- never put the database on NFS.

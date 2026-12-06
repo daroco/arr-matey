@@ -320,7 +320,7 @@ https://ntfy.{$DOMAIN} {
 }
 
 # LAN-only route for Audiobookshelf (audiobooks + podcasts).
-http://books.{$DOMAIN} {
+http://listen.{$DOMAIN} {
 	import lanonly
 	reverse_proxy audiobookshelf:13378
 }
@@ -329,10 +329,10 @@ http://books.{$DOMAIN} {
 # away from home. Audiobookshelf's own login gates every request; the apps keep a
 # socket.io connection open for progress sync, which reverse_proxy handles as-is.
 # The login zone covers the password login and the OIDC endpoints.
-https://books.{$DOMAIN} {
+https://listen.{$DOMAIN} {
 	import brb
 	rate_limit {
-		zone books_general {
+		zone listen_general {
 			match {
 				not remote_ip private_ranges
 			}
@@ -340,7 +340,7 @@ https://books.{$DOMAIN} {
 			events 300
 			window 1m
 		}
-		zone books_login {
+		zone listen_login {
 			match {
 				path /login /auth/*
 				not remote_ip private_ranges
