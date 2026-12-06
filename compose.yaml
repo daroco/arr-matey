@@ -480,6 +480,9 @@ services:
   # The library is ${MEDIA_ROOT}/audiobooks + /podcasts, so a future downloader that
   # mounts ${MEDIA_ROOT} whole can hardlink into it. No major tag is published, so
   # :latest; update-images.py recreates it weekly like everything else.
+  # Its nightly backups (database: users, progress, matched metadata) go to /backups,
+  # which is on the NAS -- off the disk holding the database they protect. The backup
+  # path is set to /backups in Settings > Backups (stored in its DB, not here).
   audiobookshelf:
     image: ghcr.io/advplyr/audiobookshelf:latest
     container_name: audiobookshelf
@@ -492,6 +495,7 @@ services:
       - ${CONFIG_ROOT}/audiobookshelf/metadata:/metadata
       - ${MEDIA_ROOT}/audiobooks:/audiobooks
       - ${MEDIA_ROOT}/podcasts:/podcasts
+      - ${MEDIA_ROOT}/backups/audiobookshelf:/backups
     ports:
       - "13378:13378"
     restart: unless-stopped
