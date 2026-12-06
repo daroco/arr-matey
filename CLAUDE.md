@@ -311,7 +311,11 @@ quickest read of the machine's state. The PC's own monitor runs it full-colour u
 via `scripts/matey-screen.service` (tty1, no shell, rotated upside-down; README "matey on
 the box's own screen") -- the bare console's ASCII look is `TERM=linux`, not a bug. The
 PC has no USB-C video output (the GPU lacks the port, the board's is data-only), so that
-screen is HDMI plus a wall charger. The playback custom formats in `provision.py` are
+screen is HDMI plus a wall charger. The NVIDIA driver is excluded from unattended-upgrades
+(`/etc/apt/apt.conf.d/51unattended-upgrades-nvidia`): an automatic driver update on
+2026-12-05 left the old kernel module loaded under new libraries ("Driver/library version
+mismatch"), which kills nvidia-smi and NVENC for any container started afterwards. Update it
+by hand with a reboot while nobody is watching. The playback custom formats in `provision.py` are
 sized for this GPU host (HEVC/10-bit/HDR neutral, AV1 rejected); the stricter no-GPU
 policy is described in its comment.
 
