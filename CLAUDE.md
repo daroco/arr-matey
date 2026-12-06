@@ -124,9 +124,10 @@ The `Caddyfile` has three distinct route classes:
    separate compose project, not managed here) pointing at the host's LAN IP. Guarded by
    a `lanonly` snippet (`not remote_ip private_ranges` → 403) as defense-in-depth, though
    the real control is that port 80 is never forwarded at the router.
-2. **Public HTTPS** — exactly five hostnames (`watch.<domain>` → the `jellyfin` service,
+2. **Public HTTPS** — exactly six hostnames (`watch.<domain>` → the `jellyfin` service,
    `<domain>` apex → Seerr, `stats.<domain>` → the trace dashboard, `games.<domain>` →
-   RomM, `ntfy.<domain>` → the self-hosted ntfy push server; `jellyseerr.<domain>`
+   RomM, `ntfy.<domain>` → the self-hosted ntfy push server, `listen.<domain>` →
+   Audiobookshelf (README "Audiobooks and podcasts"); `jellyseerr.<domain>`
    used to also route to Seerr as a pre-rename leftover, retired as redundant), each
    with a real Let's Encrypt cert
    via the **DNS-01** challenge (`acme_dns cloudflare`, needs `CF_API_TOKEN`) specifically

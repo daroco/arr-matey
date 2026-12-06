@@ -520,7 +520,7 @@ shouldn't affect real browsing/streaming, plus a tighter zone (10 req/min) scope
 app's own login endpoint specifically (Jellyfin's `/Users/AuthenticateByName`; Seerr's
 `/api/v1/auth/*`, covering its Jellyfin-backed, local, and Plex login routes; RomM's
 `/api/login`, `/api/token` and password-reset paths on `https://games.{$DOMAIN}`; ntfy's
-`/v1/account*` on `https://ntfy.{$DOMAIN}`), to blunt credential-stuffing. Both zones on both blocks are keyed on `{client_ip}`, not
+`/v1/account*` on `https://ntfy.{$DOMAIN}`; Audiobookshelf's `/login` and `/auth/*` on `https://listen.{$DOMAIN}`), to blunt credential-stuffing. Both zones on both blocks are keyed on `{client_ip}`, not
 `{remote_host}` — with Cloudflare proxying in front, every request's TCP peer is a
 Cloudflare edge IP, so keying on the raw peer would rate-limit everyone as if they were
 one visitor.
@@ -1380,6 +1380,32 @@ creates missing bind-mount folders as root and ntfy then can't write its databas
 also why it listens on 8086 inside the container rather than 80 (non-root can't bind a
 privileged port). Cloudflare's proxy is fine with ntfy's long-lived subscription streams;
 ntfy's 45-second keepalive stays under Cloudflare's idle timeout.
+
+---
+
+## Audiobooks and podcasts: Audiobookshelf (`listen.{$DOMAIN}`)
+
+The `audiobookshelf` service is to audiobooks what Jellyfin is to video: per-user accounts
+and listening progress, and phone apps (iOS/Android, "Audiobookshelf") with offline
+downloads, a sleep timer and speed control. Progress syncs between phone, web and car.
+
+**Routing.** `http://listen.{$DOMAIN}` on the LAN, `https://listen.{$DOMAIN}` publicly, the
+same pattern as ntfy (own Cloudflare `A` record, `DDNS_RECORDS` slot, Pi-hole record, rate
+limits with the login zone on `/login` and `/auth/*`). The phone app's server address is the
+public hostname, so it works at home and away.
+
+**Storage.** The library is `${MEDIA_ROOT}/audiobooks` (and `${MEDIA_ROOT}/podcasts`), one
+folder per book (`Author/Title/` files, or `Author/Series/Title/`). The SQLite config and the
+covers/cache live under `${CONFIG_ROOT}/audiobookshelf/`, which is local disk on the PC. All
+four folders must exist and be owned by `PUID:PGID` before first start, the same as for ntfy.
+
+**First run.** The first visitor creates the root account, so do it straight after the
+container starts. Then add a library pointed at `/audiobooks`, and create a user per person.
+
+**Acquisition.** None yet: there's no request button, and nothing downloads books. Readarr,
+the *arr app for books, was retired upstream; LazyLibrarian is the candidate if your
+indexers turn out to carry audiobooks. Books you've bought elsewhere can be dropped into the
+library folder by hand.
 
 ---
 

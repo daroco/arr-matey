@@ -46,6 +46,13 @@ validate and reload explicitly.
    reload` is graceful — it doesn't drop existing connections, unlike restarting the
    container.
 
+   **On the PC host, after a `git pull`, reload is not enough.** git replaces the
+   Caddyfile with a new file (new inode), and a single-file bind mount keeps showing the
+   container the old one, so reload logs `"config is unchanged"` and the change never
+   applies (seen 2026-12-06 adding `listen.`). Check with `docker exec caddy grep
+   <new hostname> /etc/caddy/Caddyfile`; if it's missing, `docker compose restart caddy`
+   instead (a few seconds of downtime for every route, so check for Jellyfin streams first).
+
 3. **Confirm it actually applied**, don't just trust the exit code:
 
    ```bash
