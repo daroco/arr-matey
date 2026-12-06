@@ -1407,6 +1407,66 @@ the *arr app for books, was retired upstream; LazyLibrarian is the candidate if 
 indexers turn out to carry audiobooks. Books you've bought elsewhere can be dropped into the
 library folder by hand.
 
+Audiobookshelf also makes its own nightly backup (Settings → Backups, 01:30, keep 2) into
+`/backups`, which is `${MEDIA_ROOT}/backups/audiobookshelf` on the NAS. Its backup *path*
+is stored in its database, not in compose. After its library is matched (Audible.com
+provider), **Prefer matched metadata** is left off on purpose: Audible's listings put
+"(Unabridged)" in titles and, for some editions, a promo-video URL where the title belongs,
+and that setting would let a re-match overwrite hand-fixed titles.
+
+---
+
+## Backing up app data (`scripts/appdata-backup.py`)
+
+Every app's settings and database live in `${CONFIG_ROOT}` (`/volume1/docker/appdata`), on the
+PC's own SSD, deliberately not on NFS. `scripts/appdata-backup.py` copies them to the NAS
+every night at 08:00 UTC (`/etc/cron.d/acquisitions`, written by `pc-migrate.sh`): one
+`appdata-<date>.tar.gz` in `${MEDIA_ROOT}/backups/appdata` (`BACKUP_DEST` overrides), about
+0.6 GB, under a minute. It keeps 7 dailies plus one per week for 5 weeks, and pushes to ntfy
+only on failure or warnings.
+
+**What's in it.**
+- `appdata/`: every app's config. Each SQLite database (Jellyfin, the *arrs, Seerr, Bazarr,
+  the dashboard, ntfy, Audiobookshelf) is taken with SQLite's online-backup API, so nothing is
+  stopped and the copy is consistent. Each copy is checked with `quick_check`.
+- `dbs/romm-db.sql` and `dbs/ggrequestz-db.sql`: dumps of the two databases that live in
+  named volumes.
+- `volumes/caddy_data.tar`: Caddy's certificates.
+- `repo/.env`.
+- `host/etc/...`: the cron file, fstab, kmscon and matey units, and the NVIDIA apt exclusion.
+
+**Left out on purpose**, because it all comes back by itself:
+- Jellyfin's downloaded artwork (`data/metadata`, ~13 GB), cache, transcodes and logs.
+- RomM's cover cache (`resources`, ~6 GB).
+- Every app's `logs`/`logs.db`.
+- The old hand-made `jellyfin.db.bak-*` copies.
+
+`sudo python3 scripts/appdata-backup.py --list` shows what goes in.
+
+The script refuses to run if the destination is on the PC's own disk, which is what the path
+silently becomes if the NFS mount is down. The archives are root-only (0700/0600) because they
+hold API keys and password hashes.
+
+**Restore** (new disk or new PC, with the repo at `/opt/acquisitions` and the NFS mounts up):
+
+```bash
+sudo mkdir /var/tmp/restore && sudo tar -xzf /volume1/media/backups/appdata/appdata-<date>.tar.gz -C /var/tmp/restore
+cd /var/tmp/restore
+sudo cp repo/.env /opt/acquisitions/.env
+sudo cp -a appdata/. /volume1/docker/appdata/        # tar kept owners (PUID:PGID, Seerr's 1000)
+sudo cp host/etc/cron.d/acquisitions /etc/cron.d/     # and any other host/ file that's missing
+cd /opt/acquisitions
+docker compose up -d romm-db ggrequestz-db caddy
+docker exec -i romm-db sh -c 'mariadb -uroot -p"$MARIADB_ROOT_PASSWORD"' < /var/tmp/restore/dbs/romm-db.sql
+docker exec -i ggrequestz-db sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB"' < /var/tmp/restore/dbs/ggrequestz-db.sql
+docker compose stop caddy
+docker run --rm -i -v acquisitions_caddy_data:/data alpine tar -C /data -xf - < /var/tmp/restore/volumes/caddy_data.tar
+docker compose up -d
+```
+
+Jellyfin re-fetches artwork as items are viewed or refreshed, and RomM re-fetches its covers
+on its next scan.
+
 ---
 
 ## Local mode: local qBittorrent, no seedbox

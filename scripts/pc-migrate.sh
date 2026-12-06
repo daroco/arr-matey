@@ -109,6 +109,8 @@ cutover)
 # Weekly image refresh, Mondays 09:30 UTC (the small hours in US time zones). Runs on the
 # host, not in the dashboard container: it drives Docker. See scripts/update-images.py.
 30 9 * * 1     root flock -n /run/lock/acq-update-images.lock python3 /opt/acquisitions/scripts/update-images.py >/dev/null 2>&1
+# Nightly app-data backup to the NAS, 08:00 UTC (3-4 AM US Eastern). See scripts/appdata-backup.py.
+0 8 * * *      root flock -n /run/lock/acq-appdata-backup.lock python3 /opt/acquisitions/scripts/appdata-backup.py >/dev/null 2>&1
 CRON
   chmod 644 /etc/cron.d/acquisitions
   sleep 20; docker ps --format 'table {{.Names}}\t{{.Status}}'

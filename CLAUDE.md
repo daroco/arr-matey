@@ -335,7 +335,9 @@ session's admin flag with Jellyfin every minute and refuses cross-origin POSTs. 
 unittest discover -s tests` covers these (7-Zip and Jellyfin are faked).
 `scripts/update-images.py` (host cron, Mondays 09:30 UTC) is the only thing that updates
 containers: pulls, rebuilds `caddy`/`dashboard`, recreates only what changed, skips
-`UPDATE_SKIP` (Jellyfin), and defers Caddy while someone is watching.
+`UPDATE_SKIP` (Jellyfin), and defers Caddy while someone is watching. `scripts/appdata-backup.py` (host cron, nightly 08:00 UTC) archives
+`${CONFIG_ROOT}` (SQLite online snapshots), the RomM/GG Requestz DB dumps, Caddy's certs and `.env`
+to `${MEDIA_ROOT}/backups/appdata` on the NAS; README "Backing up app data" has the restore.
 
 **Subtitles are English plain text by policy** (README "Subtitles"): Bazarr fetches SRTs
 (embedded ASS/PGS/VobSub deliberately don't count), `scripts/subs-to-srt.py` extracts
