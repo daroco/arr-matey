@@ -48,7 +48,7 @@ services:
       - ENABLE_SCHEDULED_RESCAN=true
       - ENABLE_RESCAN_ON_FILESYSTEM_CHANGE=false
 
-  pihole:
-    # Still on the desktop for now; opt in with COMPOSE_PROFILES=pihole.
-    profiles:
-      - pihole
+  # Pi-hole runs here (moved off the Windows desktop 2026-12-09): compose.nas.yml's
+  # service unchanged, macvlan at PIHOLE_LAN_IP. The PC host can't reach that address
+  # (macvlan), which is fine: its own resolver is the router, and the router is what
+  # forwards to Pi-hole.

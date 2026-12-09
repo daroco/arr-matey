@@ -1792,7 +1792,7 @@ COMPOSE_FILE=compose.yaml:compose.nas.yml:compose.pc.yml
 | Caddy | macvlan, `CADDY_LAN_IP` | the same IP, so the router's 443 forward and the Pi-hole records don't move — plus a **pinned MAC** (below) |
 | Jellyfin transcoding | software | NVENC (`runtime: nvidia`); `pc-migrate.sh cutover` flips `encoding.xml` to `nvenc` |
 | Realtime library monitor | works (inotify, once the watch limit is raised) | **dead by design** — inotify doesn't cross NFS. Sonarr/Radarr's native Jellyfin connection is the only library-update path |
-| Pi-hole | part of the overlay | profile-gated off (`pihole` profile) until it's deliberately moved |
+| Pi-hole | part of the overlay | runs here too (moved off the desktop 2026-12-09), macvlan `PIHOLE_LAN_IP`; the router's DNS points at it, and the PC host itself resolves via the router (it can't reach a macvlan address) |
 | Scheduled jobs | DSM Task Scheduler | `/etc/cron.d/acquisitions`, same `docker exec dashboard python scripts/<name>.py` lines |
 | `docker` | needs `sudo` | doesn't, for a user in the `docker` group |
 
