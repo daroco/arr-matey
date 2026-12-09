@@ -1702,6 +1702,10 @@ their next restart.
 
 ### Pi-hole on the NAS
 
+*(On the Linux PC host it's the same service, same macvlan address; it moved there from the
+desktop on 2026-12-09 by exactly the migration below. The PC's own resolver is the router,
+which forwards to Pi-hole, so the host never needs to reach the macvlan address itself.)*
+
 Pi-hole used to be a separate compose project on the Windows desktop, which made the
 desktop load-bearing for every device's DNS. On the NAS it's a service in
 `compose.nas.yml` with its own macvlan address (`PIHOLE_LAN_IP`, same mechanism as Caddy),

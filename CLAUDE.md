@@ -296,8 +296,9 @@ Being set up 2026-11-30 because the 4 GB NAS swaps and has no GPU: an Ubuntu Ser
 (`dc@192.168.86.49`, i7-6700, 16 GB, RTX 2070 Super, Docker from Docker's apt repo plus
 `nvidia-container-toolkit`) runs every container; the NAS only serves NFS. `compose.pc.yml`
 layers on top of `compose.nas.yml` (`COMPOSE_FILE=compose.yaml:compose.nas.yml:compose.pc.yml`)
-and adds only Jellyfin's NVIDIA runtime, a profile gate on Pi-hole, and RomM's nightly scan
-(NFS has no inotify). The PC mirrors the NAS's
+and adds only Jellyfin's NVIDIA runtime and RomM's nightly scan (NFS has no inotify). Pi-hole runs
+there too since 2026-12-09 (macvlan `PIHOLE_LAN_IP` 192.168.86.11, the router's DNS points at it);
+the desktop's old Pi-hole (`D:\Tools\pihole`) is stopped with restart=no, kept as a rollback. The PC mirrors the NAS's
 paths -- `/volume1/media` and `/volume2/media2` are NFS mounts, `/volume1/docker/appdata` is a
 local SSD directory (never put app databases on NFS) -- so `.env` differs from the NAS's only in
 `COMPOSE_FILE` and `LAN_PARENT_IFACE`, and Caddy keeps the same macvlan IP (no router or DNS
