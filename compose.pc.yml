@@ -25,7 +25,10 @@ services:
     # IP, and Docker 28+ gives a recreated container a random MAC -- which silently
     # orphans the 443 forward (Cloudflare 522 on every public hostname, LAN fine).
     # This is the address Docker 24 on the NAS derived from 192.168.86.10, so the
-    # router still sees "the same device" it has always forwarded to.
+    # router still sees "the same device" it has always forwarded to. Since the
+    # 2026-12-10 switch to a UniFi router (LAN 192.168.0.0/24, Caddy at .2, Pi-hole at
+    # .3, both below UniFi's .6+ DHCP pool) the forward is by IP and the pin is merely
+    # harmless; keep it anyway, a stable MAC keeps the router's client list tidy.
     networks:
       lan:
         ipv4_address: ${CADDY_LAN_IP}

@@ -7,7 +7,7 @@
 # then Shared Folder > Edit > NFS Permissions on media, media2 and docker:
 #   client = this PC's IP, Read/Write, Squash = No mapping, allow mounted subfolders.
 set -eu
-NAS=${NAS:-192.168.86.44}
+NAS=${NAS:-192.168.0.252}
 REPO=/opt/acquisitions
 APPDATA=/volume1/docker/appdata
 IFACE=$(ip -o -4 route show default | awk '{print $5; exit}')

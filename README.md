@@ -1935,7 +1935,7 @@ runs `matey` in it on tty1 at boot (install steps are in the file's header):
 | `matey` off until the next reboot | from that login: `sudo systemctl stop matey-screen`. Start it again with `sudo systemctl start matey-screen`. |
 | `matey` off for good, plain console back on tty1 | `sudo systemctl disable --now matey-screen && sudo systemctl unmask getty@tty1 kmsconvt@tty1 autovt@tty1 && sudo systemctl start getty@tty1` |
 | The box boots but no console works (kmscon broken) | at the GRUB menu press `e`, add `systemd.mask=matey-screen.service` to the `linux` line, Ctrl+X. One boot only. If every VT is broken, also add `systemd.unit=multi-user.target` and log in over SSH. |
-| No keyboard handy | `ssh dc@192.168.86.49`: none of this touches SSH. |
+| No keyboard handy | `ssh dc@192.168.0.172`: none of this touches SSH. |
 - The NVIDIA driver must have `nvidia_drm.modeset=Y` (the default on current drivers;
   `cat /sys/module/nvidia_drm/parameters/modeset`).
 

@@ -293,12 +293,17 @@ file**: `uname` answers it. What changes there, all of it confined to the
 ## Third deployment target: Linux PC with the NAS as storage (`compose.pc.yml`)
 
 Being set up 2026-11-30 because the 4 GB NAS swaps and has no GPU: an Ubuntu Server 26.04 box
-(`dc@192.168.86.49`, i7-6700, 16 GB, RTX 2070 Super, Docker from Docker's apt repo plus
+(`dc@192.168.0.172`, i7-6700, 16 GB, RTX 2070 Super, Docker from Docker's apt repo plus
 `nvidia-container-toolkit`) runs every container; the NAS only serves NFS. `compose.pc.yml`
 layers on top of `compose.nas.yml` (`COMPOSE_FILE=compose.yaml:compose.nas.yml:compose.pc.yml`)
 and adds only Jellyfin's NVIDIA runtime and RomM's nightly scan (NFS has no inotify). Pi-hole runs
-there too since 2026-12-09 (macvlan `PIHOLE_LAN_IP` 192.168.86.11, the router's DNS points at it);
-the desktop's old Pi-hole was deleted the same day. The PC mirrors the NAS's
+there too since 2026-12-09 (macvlan `PIHOLE_LAN_IP` 192.168.0.3, the router's DNS points at it);
+the desktop's old Pi-hole was deleted the same day. **LAN since 2026-12-10 (UniFi Express 7
+replaced Google Wifi): 192.168.0.0/24**, gateway .1, Caddy `CADDY_LAN_IP` .2 (443 forward target),
+Pi-hole .3 (the router's DHCP DNS), both below UniFi's .6+ DHCP pool on purpose; PC .172 and NAS
+.252 are DHCP reservations. The NAS's NFS rules allow only the PC's address, so an address change
+hangs every media mount. The PC's own DNS is pinned to the router
+(`/etc/netplan/90-acquisitions-dns.yaml`) because it cannot reach its own macvlan Pi-hole. The PC mirrors the NAS's
 paths -- `/volume1/media` and `/volume2/media2` are NFS mounts, `/volume1/docker/appdata` is a
 local SSD directory (never put app databases on NFS) -- so `.env` differs from the NAS's only in
 `COMPOSE_FILE` and `LAN_PARENT_IFACE`, and Caddy keeps the same macvlan IP (no router or DNS
