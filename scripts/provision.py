@@ -597,7 +597,9 @@ def configure_seerr_service(cfg, seerr, service, active_directory):
         body.setdefault("animeTags", [])
         body.setdefault("enableSeasonFolders", False)
     else:
-        body.setdefault("minimumAvailability", "announced")
+        # "released", never "announced"/"inCinemas": an unreleased movie has no real copy,
+        # only fakes (2026-12-14: three 1.56 GB ".exe" "movies" for films not yet out).
+        body["minimumAvailability"] = "released"
 
     seerr_id = existing["id"] if existing else 0
     body.pop("id", None)  # id is read-only in the body -- it's only valid in the URL path
