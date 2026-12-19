@@ -78,6 +78,21 @@ SYNCS = [
 COPIED_RE = re.compile(r"INFO\s*:\s*(.+):\s*(?:Multi-thread )?Copied \((new|replaced existing)\)\s*$")
 POLL_SECONDS = 10
 
+# Stall watchdog. A long sync's SFTP connections can degrade and never recover: seen
+# 2026-12-15..19, the qBittorrent batch crawling at ~0.3 MB/s for hours while a fresh
+# rclone on the very same file, at the very same moment, pulled 33 MiB/s. Nothing on the
+# seedbox, the line or the NAS was slow -- only the old process. So when rclone's own
+# per-minute speed (a moving average, not a lifetime one) stays under STALL_BYTES_PER_SEC
+# for STALL_SECONDS with bytes still to go, kill it and run that batch again. Partial
+# files restart from zero (SFTP can't resume), which costs minutes at a healthy speed.
+STALL_BYTES_PER_SEC = 4 * 1024 * 1024  # healthy is 15+ MiB/s per file, 30-50 total; 2026-12-19 a stuck run sat at 1.1
+STALL_SECONDS = 10 * 60
+MAX_RESTARTS = 3
+_UNITS = {"B": 1, "KiB": 1024, "MiB": 1024 ** 2, "GiB": 1024 ** 3, "TiB": 1024 ** 4}
+STATS_RE = re.compile(
+    r"Transferred:\s+([\d.]+) (\w+) / ([\d.]+) (\w+), [\d-]+%, ([\d.]+) (\w+)/s"
+)
+
 # Only the actual video file is notification-worthy -- every sync also copies down
 # nfo/srt/sfv sidecars and sample clips, one "Copied" line each. Notifying on all of
 # those burned through ntfy.sh's free-tier daily quota before the real files even got
@@ -216,6 +231,60 @@ def setup_logging():
     log.addHandler(logging.StreamHandler(sys.stdout))
 
 
+def latest_stats(rclone_log_file, since_offset):
+    """(bytes_done, bytes_total, bytes_per_sec) from the newest stats block rclone wrote
+    after since_offset, or None if it hasn't written one yet."""
+    path = Path(rclone_log_file)
+    size = path.stat().st_size
+    start = max(since_offset, size - 16384)
+    with open(path, "rb") as f:
+        f.seek(start)
+        text = f.read().decode("utf-8", errors="replace")
+    matches = STATS_RE.findall(text)
+    if not matches:
+        return None
+    done, done_u, total, total_u, speed, speed_u = matches[-1]
+    unit = lambda u: _UNITS.get(u, 1)
+    return float(done) * unit(done_u), float(total) * unit(total_u), float(speed) * unit(speed_u)
+
+
+def run_rclone(remote, local, rclone_log_file, exclude_file, offset, pending):
+    """One rclone sync, killed if it stalls (see STALL_*). Returns (returncode, offset, stalled)."""
+    run_start = Path(rclone_log_file).stat().st_size if Path(rclone_log_file).exists() else 0
+    proc = subprocess.Popen(
+        [str(RCLONE), "sync", remote, local, "--min-age", "30s",
+         "--exclude-from", exclude_file,
+         "--log-file", rclone_log_file, "--log-level", "INFO"],
+        # CREATE_NO_WINDOW only exists on Windows (suppresses the console flash
+        # from launching a console app under Task Scheduler); Linux's cron/systemd
+        # have no window to suppress in the first place, and the constant itself
+        # doesn't exist in the subprocess module there.
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+    )
+    slow_since = None
+    while proc.poll() is None:
+        time.sleep(POLL_SECONDS)
+        offset = notify_new_files(rclone_log_file, offset, pending)
+        stats = latest_stats(rclone_log_file, run_start)
+        if stats and stats[0] < stats[1] and stats[2] < STALL_BYTES_PER_SEC:
+            slow_since = slow_since or time.monotonic()
+            if time.monotonic() - slow_since >= STALL_SECONDS:
+                log.warning(f"sync stalled ({stats[2] / 1024:.0f} KiB/s for {STALL_SECONDS // 60} min), "
+                            f"restarting: {remote}")
+                proc.terminate()
+                try:
+                    proc.wait(timeout=60)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+                offset = notify_new_files(rclone_log_file, offset, pending)
+                return proc.returncode, offset, True
+        else:
+            slow_since = None
+    offset = notify_new_files(rclone_log_file, offset, pending)  # catch anything written just before exit
+    return proc.returncode, offset, False
+
+
 def main():
     failures = 0
     for remote, local, rclone_log_file in SYNCS:
@@ -224,27 +293,17 @@ def main():
         protected = extracted_videos(local)
         exclude_file = str(Path(rclone_log_file).with_suffix(".exclude"))
         write_exclude_file(local, protected, exclude_file)
-        proc = subprocess.Popen(
-            [str(RCLONE), "sync", remote, local, "--min-age", "30s",
-             "--exclude-from", exclude_file,
-             "--log-file", rclone_log_file, "--log-level", "INFO"],
-            # CREATE_NO_WINDOW only exists on Windows (suppresses the console flash
-            # from launching a console app under Task Scheduler); Linux's cron/systemd
-            # have no window to suppress in the first place, and the constant itself
-            # doesn't exist in the subprocess module there.
-            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-        )
-        while proc.poll() is None:
-            time.sleep(POLL_SECONDS)
-            offset = notify_new_files(rclone_log_file, offset, pending)
-        offset = notify_new_files(rclone_log_file, offset, pending)  # catch anything written just before exit
+        for attempt in range(MAX_RESTARTS + 1):
+            returncode, offset, stalled = run_rclone(remote, local, rclone_log_file, exclude_file, offset, pending)
+            if not stalled:
+                break
         flush_pending(pending)
-        if proc.returncode == 0:
+        if returncode == 0:
             log.info(f"sync OK: {remote} -> {local}")
             tidy_extracted(local, protected)
         else:
             failures += 1
-            log.error(f"sync FAILED (exit {proc.returncode}): {remote} -> {local} -- see {rclone_log_file}")
+            log.error(f"sync FAILED (exit {returncode}): {remote} -> {local} -- see {rclone_log_file}")
     if failures:
         raise RuntimeError(f"{failures} of {len(SYNCS)} rclone sync(s) failed")
 

@@ -66,14 +66,16 @@ class Config:
         self.download_mode = env.get("DOWNLOAD_MODE", "seedbox")
         self.compose_profiles = env.get("COMPOSE_PROFILES", "")
 
+        # Both modes: a private tracker's Hit&Run rule applies wherever the client runs.
+        self.private_tracker_name = env.get("PRIVATE_TRACKER_NAME", "TorrentLeech")
+        self.private_seed_ratio = float(env.get("PRIVATE_TRACKER_SEED_RATIO", 1))
+        self.private_seed_time = int(env.get("PRIVATE_TRACKER_SEED_TIME_MINUTES", 20160))
+
         if self.download_mode == "seedbox":
             # Only required in seedbox mode -- a local-mode .env can leave these
             # blank entirely, so don't hard-index them (that would KeyError).
             self.ratio_category = env.get("RATIO_CATEGORY", "ratio")
             self.public_category = env.get("PUBLIC_CATEGORY", "public")
-            self.private_tracker_name = env.get("PRIVATE_TRACKER_NAME", "TorrentLeech")
-            self.private_seed_ratio = float(env.get("PRIVATE_TRACKER_SEED_RATIO", 1))
-            self.private_seed_time = int(env.get("PRIVATE_TRACKER_SEED_TIME_MINUTES", 20160))
             # Deliberately separate from the private tracker's values above -- Transmission
             # (public trackers, no real seed obligation) needs to be tunable independently,
             # not silently pinned to whatever the private tracker's Hit & Run rule requires.
@@ -459,10 +461,16 @@ def seedbox_router(cfg, private_client_id, public_client_id):
     return decide
 
 
-def single_client_router(client_id, label="local qBittorrent"):
-    """Decider for local mode: every indexer routes to the one download client, no
-    ratio obligation to encode since there's no seedbox/tracker rule to satisfy here."""
+def single_client_router(cfg, client_id, label="local qBittorrent"):
+    """Decider for local mode: every indexer routes to the one download client. The
+    private tracker still gets its explicit seedCriteria -- its Hit&Run rule doesn't care
+    where the client runs, and without it Sonarr/Radarr would remove the torrent as soon
+    as the client's own global limit is hit (or never set one), earning a Hit&Run."""
     def decide(idx):
+        is_private = bool(cfg.private_tracker_name) and cfg.private_tracker_name.lower() in idx["name"].lower()
+        if is_private:
+            return client_id, {"seedCriteria.seedRatio": cfg.private_seed_ratio,
+                               "seedCriteria.seedTime": cfg.private_seed_time}, f"private/{label}"
         return client_id, None, label
     return decide
 
@@ -746,9 +754,9 @@ def provision_local_mode(cfg, sonarr, radarr):
     )
 
     log.info("=== Indexer routing (Sonarr) ===")
-    configure_indexer_routing(sonarr, single_client_router(sonarr_qbt_id))
+    configure_indexer_routing(sonarr, single_client_router(cfg, sonarr_qbt_id))
     log.info("=== Indexer routing (Radarr) ===")
-    configure_indexer_routing(radarr, single_client_router(radarr_qbt_id))
+    configure_indexer_routing(radarr, single_client_router(cfg, radarr_qbt_id))
 
 
 def main():

@@ -37,7 +37,21 @@ services:
       - SERVER_COUNTRIES=${VPN_SERVER_COUNTRIES:-}
       - VPN_PORT_FORWARDING=on
       - VPN_PORT_FORWARDING_PROVIDER=${VPN_SERVICE_PROVIDER}
+      # ProtonVPN/PIA: only pick servers that can forward a port (Proton's "P2P" ones).
+      # Without it Gluetun may land on a server with no forwarding and peers can't
+      # connect in, which quietly wrecks a private tracker ratio. Blank = provider default.
+      - PORT_FORWARD_ONLY=${VPN_PORT_FORWARD_ONLY:-}
+      # Lets the other containers (Sonarr/Radarr/Caddy/dashboard) reach the WebUI over
+      # the Docker network. This is the container's bridge side, not the tunnel.
+      - FIREWALL_INPUT_PORTS=8080
       - TZ=${TZ:-UTC}
+    networks:
+      default:
+        # qbittorrent shares this container's network stack and so gets no DNS name of
+        # its own; without this alias every "qbittorrent:8080" in provision.py, the
+        # Caddyfile and the dashboard stops resolving the moment the overlay is on.
+        aliases:
+          - qbittorrent
     ports:
       # qBittorrent's WebUI/torrent ports are published here, not on the qbittorrent
       # service below -- it shares gluetun's network stack, so gluetun is what

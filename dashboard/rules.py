@@ -101,6 +101,9 @@ def r_thin_swarm(attempt, db, cfg):
     )
 
 
+AWAITING_RCLONE_WARN_HOURS = 6
+
+
 def r_awaiting_rclone(attempt, db, cfg, staging_root, wrapper_log_summary):
     t = attempt.torrent
     if t is None or t.state_normalized not in ("seeding", "complete_paused"):
@@ -116,8 +119,16 @@ def r_awaiting_rclone(attempt, db, cfg, staging_root, wrapper_log_summary):
 
     # Escalate to error if a successful rclone run finished *after* this torrent
     # completed and the file is still missing -- that's a broken sync, not a slow one.
-    severity = Severity.WARNING
+    # Waiting for the next copy home is the normal path for every seedbox download, not
+    # a problem: OK (shown, never pushed) until it has waited AWAITING_RCLONE_WARN_HOURS.
+    # It used to be WARNING from the first minute, which pushed an alert for every
+    # finished download while the copy job worked through a backlog (2026-12-19).
+    age = _age_minutes(since) if since else None
+    slow = age is not None and age >= AWAITING_RCLONE_WARN_HOURS * 60
+    severity = Severity.WARNING if slow else Severity.OK
     detail = "Finished on the seedbox but hasn't synced down to local staging yet."
+    if slow:
+        detail += f" It has been waiting over {AWAITING_RCLONE_WARN_HOURS} hours."
     if wrapper_log_summary and since and "sync OK:" in wrapper_log_summary:
         detail += " A successful rclone run has completed since -- if this persists, the sync may be broken for this file specifically."
         severity = Severity.ERROR
@@ -235,6 +246,12 @@ def r_import_failed(attempt, snap, targets=None):
         # showed a stale "importBlocked" queue entry from earlier in its own history.
         # Only trust the queue's statusMessages when we don't already have proof of a
         # successful import.
+        return None
+    if any(s.stage.value == "synced_local" and s.status != "done" for s in attempt.stages):
+        # Seedbox download not copied home yet: Sonarr/Radarr's queue then says "No files
+        # found are eligible for import", which is just the file not being here. That's
+        # r_awaiting_rclone's job; flagging it "Import blocked" too alerted on every
+        # finished download during a slow copy (2026-12-19).
         return None
     arr, queue_entry = _queue_entry_for(attempt.download_id, snap.sonarr_queue, snap.radarr_queue)
     if queue_entry and queue_entry.get("statusMessages"):
