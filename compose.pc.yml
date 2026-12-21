@@ -43,6 +43,17 @@ services:
       - NVIDIA_VISIBLE_DEVICES=all
       - NVIDIA_DRIVER_CAPABILITIES=all
 
+  # Same GPU as Jellyfin, for Owncast's h264_nvenc transcode of the stream's lower
+  # variant(s). GeForce cards cap concurrent NVENC sessions per system (8 on current
+  # drivers), shared with Jellyfin's transcodes -- every non-passthrough Owncast variant
+  # is one session while live, so keep the variant list short. Owncast's codec setting
+  # (Admin > Video > Advanced) must say NVIDIA; without this block it can't.
+  owncast:
+    runtime: nvidia
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=compute,video,utility
+
   # The ROM library is an NFS mount here, and NFS delivers no inotify events, so the
   # filesystem watcher compose.nas.yml turns on never fires. The game fetcher asks RomM
   # to scan whatever it adds; the nightly crawl catches anything copied in by hand.

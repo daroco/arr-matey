@@ -1416,6 +1416,68 @@ and that setting would let a re-match overwrite hand-fixed titles.
 
 ---
 
+## Streaming: Owncast (`dave.{$DOMAIN}`)
+
+The `owncast` service is a self-hosted Twitch: OBS on a gaming PC pushes RTMP to it, and it
+serves an HLS web player with built-in chat. Nothing to pay for, no upload caps beyond the
+house's own bandwidth.
+
+**Routing.** `http://dave.{$DOMAIN}` on the LAN (Caddy `lanonly` block plus a Pi-hole
+record pointing at Caddy, like the other hostnames). It is also public at
+`https://dave.{$DOMAIN}` through a **DNS-only (grey-cloud)** Cloudflare record (in
+`DDNS_RECORDS`; `ddns-update.py` only patches the IP, so the record stays grey): serving
+video through Cloudflare's free proxy is restricted by its terms. That record publishes the
+home IP, which is the accepted tradeoff; the other public hostnames stay protected because
+their blocks import `cfonly` and drop non-Cloudflare peers. The `https://dave` block must
+**not** import `cfonly` (viewers connect from their own IPs) and has no Cloudflare WAF, so
+its own rate limits are the only guard. Viewers pull straight from the home upload: about
+7 Mbps per Source viewer, 3.3 Mbps per 720p viewer. RTMP ingest never
+goes through Caddy (it isn't HTTP): port `1935` is published on the host, LAN-only. **Don't
+forward 1935 at the router.**
+
+**OBS settings** (Settings → Stream / Output, Advanced mode):
+
+| | |
+|---|---|
+| Service | Custom |
+| Server | `rtmp://192.168.0.172:1935/live` (the PC host's LAN IP, not Caddy's) |
+| Stream key | `OWNCAST_STREAM_KEY` in `.env` |
+| Encoder | NVIDIA NVENC H.264 (the gaming PC's own GPU) |
+| Rate control / bitrate | CBR, 6000-8000 Kbps |
+| Keyframe interval | 2 s |
+| Resolution / FPS | 1920x1080, 60 |
+| B-frames / profile | 2 / high (defaults are fine) |
+| Audio | AAC 160 Kbps, 48 kHz |
+
+**Quality.** Two output variants, set in Admin → Video: **Source** is passthrough (OBS's
+stream copied as-is, no re-encode, no GPU), so its quality and bitrate are whatever OBS
+sends; **720p** is 1280x720@60, ~3 Mbps, encoded with `h264_nvenc` on the RTX 2070 Super
+(the GPU grant is in `compose.pc.yml`, like Jellyfin's). The player picks between them
+automatically. Each non-passthrough variant is one NVENC session while live, shared with
+Jellyfin's transcodes under the GeForce per-system session cap, so keep the list short.
+The official `owncast/owncast` image can't do this -- its Alpine ffmpeg has no NVENC, and
+musl can't load the driver libraries anyway -- so `Dockerfile.owncast` copies Owncast's
+static binary onto Debian, whose ffmpeg has `h264_nvenc`. Owncast's version is pinned in
+that file's `FROM` line (there are no major tags); `update-images.py` refreshes only the
+Debian layer.
+
+**Admin.** `http://dave.{$DOMAIN}/admin`, user `admin`, password `OWNCAST_ADMIN_PASSWORD`
+in `.env` -- the container passes it as `-adminpassword` on every start, so changing it is
+an `.env` edit plus `docker compose up -d owncast`. Every other setting (name, codec,
+variants, chat, stream keys) lives in Owncast's SQLite database under
+`${CONFIG_ROOT}/owncast` (local SSD; the nightly app-data backup snapshots it, minus the
+`hls/` segments). The stream key is stored there too, so rotating it is `.env` plus:
+
+```bash
+P=$(grep -oP '^OWNCAST_ADMIN_PASSWORD=\K.*' .env); K=$(grep -oP '^OWNCAST_STREAM_KEY=\K.*' .env)
+docker exec owncast curl -s -u "admin:$P" -X POST localhost:8080/api/admin/config/streamkeys \
+  -d "{\"value\":[{\"key\":\"$K\",\"comment\":\"OBS\"}]}"
+```
+
+Owncast's directory listing and federation are off; leave them off unless the stream should be discoverable by strangers.
+
+---
+
 ## Backing up app data (`scripts/appdata-backup.py`)
 
 Every app's settings and database live in `${CONFIG_ROOT}` (`/volume1/docker/appdata`), on the

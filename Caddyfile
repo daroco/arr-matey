@@ -77,6 +77,24 @@
 	}
 }
 
+# Public https:// blocks only accept connections from Cloudflare's edge (the same
+# ranges as trusted_proxies above) or the LAN (Pi-hole points LAN devices straight
+# at Caddy). Anyone who finds the WAN IP and connects to 443 directly, skipping
+# Cloudflare's WAF and rate limits, gets the connection dropped with no response.
+# remote_ip is the TCP peer, not CF-Connecting-IP, so a forged header can't get
+# past it. If Cloudflare ever adds ranges, update both lists, or new edges will be
+# dropped (visitors would see Cloudflare 52x errors).
+(cfonly) {
+	@notcf not remote_ip private_ranges \
+ 173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 \
+ 141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 \
+ 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 \
+ 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22 \
+ 2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 \
+ 2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32
+	abort @notcf
+}
+
 # Reusable guard for the LAN-only routes below: port 80 is never forwarded at
 # the router, so these are already unreachable from the internet -- this is
 # defense in depth against a future port-80 forward or misconfiguration, not
@@ -102,6 +120,7 @@ http://{$DOMAIN} {
 # backend) -- retired since it was 100% redundant with bare {$DOMAIN}, one
 # fewer public hostname to keep in DNS/DDNS/rate-limit config in sync.
 https://{$DOMAIN} {
+	import cfonly
 	import brb
 	rate_limit {
 		# Scoped to public (non-LAN) traffic only -- see the comment on the
@@ -139,6 +158,7 @@ http://watch.{$DOMAIN} {
 # from outside the house once the router forwards 443 to this host. Coexists
 # with the http:// block above rather than replacing it -- both stay active.
 https://watch.{$DOMAIN} {
+	import cfonly
 	import brb
 	# General ceiling is generous enough for normal browsing/streaming (a single
 	# Jellyfin session fans out into many small image/segment requests), but
@@ -207,6 +227,7 @@ https://stats.{$DOMAIN} {
 	# and never through Caddy; nothing outside has any business there.
 	@hooks path /hooks/*
 	respond @hooks 404
+	import cfonly
 	import brb
 	# Same rate-limit shape as watch.{$DOMAIN}/{$DOMAIN} above, including
 	# the `not remote_ip private_ranges` guard -- without it, every LAN device
@@ -253,6 +274,7 @@ http://games.{$DOMAIN} {
 # ceiling only -- never drop the `not remote_ip private_ranges` guard (see the
 # watch_general comment for the LAN false-lockout that guard prevents).
 https://games.{$DOMAIN} {
+	import cfonly
 	import brb
 	rate_limit {
 		zone games_general {
@@ -294,6 +316,7 @@ http://ntfy.{$DOMAIN} {
 # reverse_proxy handles as-is. The login zone covers the token/login endpoints
 # the phone app and the web UI hit with credentials.
 https://ntfy.{$DOMAIN} {
+	import cfonly
 	import brb
 	rate_limit {
 		zone ntfy_general {
@@ -330,6 +353,7 @@ http://listen.{$DOMAIN} {
 # socket.io connection open for progress sync, which reverse_proxy handles as-is.
 # The login zone covers the password login and the OIDC endpoints.
 https://listen.{$DOMAIN} {
+	import cfonly
 	import brb
 	rate_limit {
 		zone listen_general {
@@ -351,6 +375,50 @@ https://listen.{$DOMAIN} {
 		}
 	}
 	reverse_proxy audiobookshelf:13378 {
+		header_up X-Real-IP {client_ip}
+	}
+}
+
+# LAN-only route for Owncast (Dave's live streams: web player, chat, /admin).
+# OBS's RTMP ingest (port 1935) never passes through Caddy at all; it's published
+# on the host and never forwarded at the router.
+http://dave.{$DOMAIN} {
+	import lanonly
+	reverse_proxy owncast:8080
+}
+
+# Public route for Owncast -- the ONE public block without `import cfonly`, on
+# purpose. Cloudflare's self-serve terms don't allow serving video (HLS segments)
+# through its proxy, so dave.{$DOMAIN} is a DNS-only (grey cloud) record pointing
+# straight at the WAN IP, and visitors connect from their own addresses, which
+# cfonly would drop. Tradeoff accepted 2026-12-21: this record publishes the home
+# IP; the other public hostnames stay protected because cfonly still drops any
+# non-Cloudflare peer on them. No Cloudflare WAF here, so Caddy's limits are the
+# only guard. {client_ip} is the real TCP peer (trusted_proxies only trusts
+# Cloudflare ranges). The admin zone is looser than other login zones because the
+# admin UI sends Basic Auth on every polled API call.
+https://dave.{$DOMAIN} {
+	import brb
+	rate_limit {
+		zone dave_general {
+			match {
+				not remote_ip private_ranges
+			}
+			key {client_ip}
+			events 600
+			window 1m
+		}
+		zone dave_admin {
+			match {
+				path /admin* /api/admin/*
+				not remote_ip private_ranges
+			}
+			key {client_ip}
+			events 60
+			window 1m
+		}
+	}
+	reverse_proxy owncast:8080 {
 		header_up X-Real-IP {client_ip}
 	}
 }

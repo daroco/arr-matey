@@ -67,6 +67,7 @@ EXCLUDE = [
     "romm/resources",                    # cover/screenshot cache, ~6 GB, re-fetched by a scan
     "audiobookshelf/metadata/cache", "audiobookshelf/metadata/backups",
     "audiobookshelf/metadata/logs", "audiobookshelf/metadata/streams",
+    "owncast/hls", "owncast/tmp",        # live-stream segments, rewritten every broadcast
     "*/MediaCover", "*/logs", "*/log", "*/logs.db", "*/logs.db-*",
     "*.log", "*.log.[0-9]*", "*.txt.[0-9]*",
     "*-wal", "*-shm", "*-journal",       # folded into each database's snapshot

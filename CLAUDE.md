@@ -124,7 +124,7 @@ The `Caddyfile` has three distinct route classes:
    separate compose project, not managed here) pointing at the host's LAN IP. Guarded by
    a `lanonly` snippet (`not remote_ip private_ranges` → 403) as defense-in-depth, though
    the real control is that port 80 is never forwarded at the router.
-2. **Public HTTPS** — exactly six hostnames (`watch.<domain>` → the `jellyfin` service,
+2. **Public HTTPS** — exactly six Cloudflare-proxied hostnames (`watch.<domain>` → the `jellyfin` service,
    `<domain>` apex → Seerr, `stats.<domain>` → the trace dashboard, `games.<domain>` →
    RomM, `ntfy.<domain>` → the self-hosted ntfy push server, `listen.<domain>` →
    Audiobookshelf (README "Audiobooks and podcasts"); `jellyseerr.<domain>`
@@ -132,7 +132,12 @@ The `Caddyfile` has three distinct route classes:
    with a real Let's Encrypt cert
    via the **DNS-01** challenge (`acme_dns cloudflare`, needs `CF_API_TOKEN`) specifically
    *because* it only needs port 443 forwarded — port 80 stays unforwarded permanently, so
-   every LAN-only route is unreachable from outside by construction. Cloudflare-proxied
+   every LAN-only route is unreachable from outside by construction. Each of the six
+   imports the `cfonly` snippet (2026-12-19), which drops any connection whose TCP peer
+   is neither a Cloudflare edge range nor private, so the WAN IP can't be used to skip
+   Cloudflare; its range list duplicates `trusted_proxies` and must be updated with it.
+   A seventh, `dave.<domain>` (Owncast), is deliberately DNS-only and exempt (see below).
+   Cloudflare-proxied
    (orange cloud) in the reference deployment, which means `trusted_proxies` (Cloudflare's
    published IP ranges, hardcoded in the global options block, **not** auto-synced) plus
    `client_ip_headers CF-Connecting-IP` are required to recover real visitor IPs — used
@@ -183,6 +188,19 @@ with a `NTFY_TOKEN` bearer header; on the NAS that URL is the container by servi
 (`http://ntfy:8086`) because a bridge-network container cannot reach Caddy's macvlan
 address — only the phone uses the public hostname. Access is deny-all; users/tokens are
 created with `docker exec ntfy ntfy user add` / `ntfy token add` (README).
+
+**`owncast`** is Dave's live-stream server (OBS → RTMP → HLS player + chat, README
+"Streaming: Owncast"), public at `https://dave.<domain>` through a
+**DNS-only (grey-cloud) record, on purpose**: Cloudflare's terms restrict video through its
+free proxy, so it's the one public block that skips `cfonly` and the one record that
+publishes the home IP (chosen 2026-12-21; don't orange-cloud it, and don't add `cfonly`
+to it or every viewer gets dropped). Built from `Dockerfile.owncast` (Owncast's static binary on
+Debian) because the official Alpine image's ffmpeg has no NVENC; the GPU grant is in
+`compose.pc.yml`. RTMP 1935 is published on the host (OBS targets the host's IP, never
+Caddy's) and must never be forwarded. Admin password and stream key are `.env`
+(`OWNCAST_ADMIN_PASSWORD` re-applied via `-adminpassword` each start; the stream key also
+has to be in Owncast's DB, README has the API call). Variants: Source passthrough + one
+720p `h264_nvenc` -- each encoded variant is an NVENC session shared with Jellyfin.
 
 `scripts/` — all standalone, stdlib-plus-`requirements.txt` (`requests`,
 `python-dotenv`, `PyYAML`), each reads `.env` directly rather than relying on shell

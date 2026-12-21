@@ -1,0 +1,26 @@
+# Owncast with an NVENC-capable ffmpeg. The official owncast/owncast image is Alpine,
+# and Alpine's ffmpeg has no h264_nvenc (only VAAPI/QSV) -- nor could it use one: the
+# NVIDIA libraries nvidia-container-toolkit injects are glibc builds a musl process
+# can't load. The owncast binary itself is fully static (Go), so it's copied as-is onto
+# a glibc Debian base whose ffmpeg package does ship h264_nvenc (loaded at runtime from
+# the driver the toolkit mounts in; the image itself carries no NVIDIA code).
+#
+# Pinned to an exact release: Owncast publishes no major/minor tag (only 0.3.0, 0.2.5,
+# ... and latest), and update-images.py rebuilds this with --pull, which only refreshes
+# the Debian layer -- moving Owncast is a deliberate edit of the line below.
+FROM owncast/owncast:0.3.0 AS owncast
+
+FROM debian:trixie-slim
+
+# curl is for the compose healthcheck; ffmpeg is the whole point.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg curl ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=owncast /app/owncast /app/owncast
+
+# Owncast keeps its SQLite database, logs and HLS segments in ./data relative to
+# its working directory -- the bind mount in compose.yaml.
+WORKDIR /app
+EXPOSE 8080 1935
+ENTRYPOINT ["/app/owncast"]
