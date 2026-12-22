@@ -387,6 +387,13 @@ http://dave.{$DOMAIN} {
 	reverse_proxy owncast:8080
 }
 
+# LAN-only route for Kiwix (offline Wikipedia, Gutenberg, iFixit, WikiMed). No
+# https:// block and no Cloudflare record on purpose: it stays inside the house.
+http://wiki.{$DOMAIN} {
+	import lanonly
+	reverse_proxy kiwix:8080
+}
+
 # Public route for Owncast -- the ONE public block without `import cfonly`, on
 # purpose. Cloudflare's self-serve terms don't allow serving video (HLS segments)
 # through its proxy, so dave.{$DOMAIN} is a DNS-only (grey cloud) record pointing

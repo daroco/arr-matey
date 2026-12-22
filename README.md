@@ -1478,6 +1478,70 @@ Owncast's directory listing and federation are off; leave them off unless the st
 
 ---
 
+## Offline Wikipedia: Kiwix (`wiki.{$DOMAIN}`)
+
+The `kiwix` service (`ghcr.io/kiwix/kiwix-serve`) serves offline copies of whole reference
+sites from ZIM files: full English Wikipedia with images, Project Gutenberg's English
+books, iFixit's repair guides and WikiMed (Wikipedia's medical articles, small enough to
+keep even if the big one ever goes). Each book has its own full-text search, plus a search
+across all of them from the library page.
+
+**Routing.** `http://wiki.{$DOMAIN}`, **LAN-only**: a Caddy `lanonly` block plus the Pi-hole
+record `192.168.0.2 wiki.<domain>` (`pihole-FTL --config dns.hosts`, like the others). No
+`https://` block, no Cloudflare record, no `DDNS_RECORDS` entry. Port 8080 stays internal.
+
+**Storage.** `KIWIX_ROOT` (`/volume2/media2/kiwix`, Volume 2 on the NAS; Volume 1 is too
+full) holds the ZIMs and `library.xml`, owned `PUID:PGID`. The container mounts it
+read-only at `/data` and runs `--library --monitorLibrary /data/library.xml`, so a changed
+`library.xml` goes live within seconds without touching the container. ZIMs are read-only
+at runtime, so NFS is fine. They are not under `${CONFIG_ROOT}`, so the nightly app-data
+backup doesn't include them (nothing to back up: they re-download). As of 2026-12:
+
+| Book (`KIWIX_BOOKS`) | File | Size |
+|---|---|---|
+| `wikipedia_en_all_maxi` | `wikipedia_en_all_maxi_2026-08.zim` | 118.7 GB |
+| `gutenberg_en_all` | `gutenberg_en_all_2025-11.zim` | 206.1 GB |
+| `ifixit_en_all` | `ifixit_en_all_2026-12.zim` | 4.0 GB |
+| `wikipedia_en_medicine_maxi` | `wikipedia_en_medicine_maxi_2026-10.zim` | 1.7 GB |
+
+`--nodatealiases` adds date-less URLs, e.g. `/content/wikipedia_en_all_maxi/Main_Page`,
+that keep working across monthly swaps: bookmark those, not the dated ones search returns.
+
+**Updates: `scripts/kiwix-update.py`.** Host cron, the 3rd of each month at 10:00 UTC
+(`/etc/cron.d/acquisitions`, also in `pc-migrate.sh`). For each book it finds the newest
+`<book>_YYYY-MM.zim` on download.kiwix.org and, if that file isn't here yet:
+
+1. times a 16 MB fetch from every mirror in the file's `.meta4` and downloads from the
+   fastest (Kiwix's own redirector picks by location; same-country mirrors measured
+   0.1 to 95 MB/s for one file), capped at `KIWIX_RATE_MBPS` (60 MB/s) so remote Jellyfin
+   viewers aren't starved, re-probing if it slows to a quarter of the probe speed;
+2. writes `<file>.part` and resumes it after any failure or restart (the part is re-read
+   once per run to rebuild the checksum, a few minutes for the big ones over NFS);
+3. renames it only after the size and the published `.sha256` match;
+4. adds it to `library.xml` (`kiwix-manage` from the same image, in a throwaway
+   `docker run`), then drops the older edition from the library and, a minute later, from
+   disk. A book whose new edition fails keeps serving the old one.
+
+Smallest books go first, one at a time. A second copy started while one runs exits at once
+(its own flock, `/run/lock/acq-kiwix-update.lock`), so a download that outlasts a month is
+safe. One ntfy push on failure, silent otherwise. First run and update run are the same code:
+an empty `KIWIX_ROOT` just means everything is new. An update briefly needs room for old and
+new copies of a book (~120 GB extra for Wikipedia; Gutenberg ~210 GB).
+
+```bash
+sudo python3 scripts/kiwix-update.py --dry-run     # what would be fetched / removed
+sudo tail -f /volume1/docker/appdata/kiwix-update.log   # progress every 5 minutes, with ETA
+# Run it by hand detached (it takes hours), the way the first download was started:
+sudo systemd-run --unit=kiwix-download -p Nice=10 /usr/bin/python3 /opt/acquisitions/scripts/kiwix-update.py
+systemctl status kiwix-download; sudo systemctl stop kiwix-download   # stop = pause, it resumes
+```
+
+**Adding a book.** Find its name on https://download.kiwix.org/zim/ (the filename minus
+`_YYYY-MM.zim`; the first `_`-separated word must be its folder there, true for every
+standard book), append it to `KIWIX_BOOKS`, and run the updater.
+
+---
+
 ## Backing up app data (`scripts/appdata-backup.py`)
 
 Every app's settings and database live in `${CONFIG_ROOT}` (`/volume1/docker/appdata`), on the

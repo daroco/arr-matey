@@ -535,6 +535,31 @@ services:
       retries: 3
     restart: unless-stopped
 
+  # Kiwix: offline Wikipedia (plus Gutenberg, iFixit, WikiMed) at http://wiki.${DOMAIN},
+  # LAN-only -- no https:// block, no Cloudflare record (README "Offline Wikipedia:
+  # Kiwix"). Serves whatever ZIMs ${KIWIX_ROOT}/library.xml lists; --monitorLibrary
+  # reloads that file when scripts/kiwix-update.py (monthly host cron) adds a new
+  # edition or drops an old one, so updates never recreate the container. The ZIMs are
+  # ~330 GB, hence Volume 2 on the NAS rather than ${CONFIG_ROOT}; read-only at runtime,
+  # so NFS is fine and the mount is :ro (kiwix-manage writes library.xml from a one-off
+  # `docker run`, not from here). --nodatealiases adds date-less URLs
+  # (/content/wikipedia_en_all_maxi/...) so bookmarks survive a monthly swap. Pinned to an
+  # exact tag (the image has no major/minor tags). Port 8080 stays internal.
+  kiwix:
+    image: ghcr.io/kiwix/kiwix-serve:3.8.2
+    container_name: kiwix
+    user: "${PUID:-1000}:${PGID:-1000}"
+    command: ["--library", "--monitorLibrary", "--nodatealiases", "/data/library.xml"]
+    volumes:
+      - ${KIWIX_ROOT:-./kiwix}:/data:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8080/"]
+      start_period: 30s
+      interval: 60s
+      timeout: 10s
+      retries: 3
+    restart: unless-stopped
+
 volumes:
   caddy_data:
   caddy_config:

@@ -202,6 +202,16 @@ Caddy's) and must never be forwarded. Admin password and stream key are `.env`
 has to be in Owncast's DB, README has the API call). Variants: Source passthrough + one
 720p `h264_nvenc` -- each encoded variant is an NVENC session shared with Jellyfin.
 
+**`kiwix`** (`ghcr.io/kiwix/kiwix-serve`, exact-tag pinned) is offline Wikipedia + Gutenberg +
+iFixit + WikiMed at `http://wiki.<domain>`, **LAN-only** (lanonly block + Pi-hole record, no
+https block or Cloudflare record). The ZIMs (~330 GB) live in `KIWIX_ROOT` on **Volume 2**
+(`/volume2/media2/kiwix`), mounted `:ro`; the container serves `library.xml` with
+`--monitorLibrary`, so `scripts/kiwix-update.py` (monthly host cron; also the first-download
+tool) swaps editions by editing that file, never by recreating the container. It picks the
+fastest mirror from each file's `.meta4`, caps at `KIWIX_RATE_MBPS`, resumes `.part` files,
+renames only after the `.sha256` matches, and deletes the old edition only after the new one is
+in the library (README "Offline Wikipedia: Kiwix").
+
 `scripts/` — all standalone, stdlib-plus-`requirements.txt` (`requests`,
 `python-dotenv`, `PyYAML`), each reads `.env` directly rather than relying on shell
 env vars:
