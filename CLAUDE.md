@@ -136,7 +136,7 @@ The `Caddyfile` has three distinct route classes:
    imports the `cfonly` snippet (2026-12-19), which drops any connection whose TCP peer
    is neither a Cloudflare edge range nor private, so the WAN IP can't be used to skip
    Cloudflare; its range list duplicates `trusted_proxies` and must be updated with it.
-   A seventh, `dave.<domain>` (Owncast), is deliberately DNS-only and exempt (see below).
+   A seventh, `stream.<domain>` (Owncast), is deliberately DNS-only and exempt (see below).
    Cloudflare-proxied
    (orange cloud) in the reference deployment, which means `trusted_proxies` (Cloudflare's
    published IP ranges, hardcoded in the global options block, **not** auto-synced) plus
@@ -190,7 +190,7 @@ address — only the phone uses the public hostname. Access is deny-all; users/t
 created with `docker exec ntfy ntfy user add` / `ntfy token add` (README).
 
 **`owncast`** is Dave's live-stream server (OBS → RTMP → HLS player + chat, README
-"Streaming: Owncast"), public at `https://dave.<domain>` through a
+"Streaming: Owncast"), public at `https://stream.<domain>` through a
 **DNS-only (grey-cloud) record, on purpose**: Cloudflare's terms restrict video through its
 free proxy, so it's the one public block that skips `cfonly` and the one record that
 publishes the home IP (chosen 2026-12-21; don't orange-cloud it, and don't add `cfonly`

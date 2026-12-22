@@ -1416,15 +1416,15 @@ and that setting would let a re-match overwrite hand-fixed titles.
 
 ---
 
-## Streaming: Owncast (`dave.{$DOMAIN}`)
+## Streaming: Owncast (`stream.{$DOMAIN}`)
 
 The `owncast` service is a self-hosted Twitch: OBS on a gaming PC pushes RTMP to it, and it
 serves an HLS web player with built-in chat. Nothing to pay for, no upload caps beyond the
 house's own bandwidth.
 
-**Routing.** `http://dave.{$DOMAIN}` on the LAN (Caddy `lanonly` block plus a Pi-hole
+**Routing.** `http://stream.{$DOMAIN}` on the LAN (Caddy `lanonly` block plus a Pi-hole
 record pointing at Caddy, like the other hostnames). It is also public at
-`https://dave.{$DOMAIN}` through a **DNS-only (grey-cloud)** Cloudflare record (in
+`https://stream.{$DOMAIN}` through a **DNS-only (grey-cloud)** Cloudflare record (in
 `DDNS_RECORDS`; `ddns-update.py` only patches the IP, so the record stays grey): serving
 video through Cloudflare's free proxy is restricted by its terms. That record publishes the
 home IP, which is the accepted tradeoff; the other public hostnames stay protected because
@@ -1461,7 +1461,7 @@ static binary onto Debian, whose ffmpeg has `h264_nvenc`. Owncast's version is p
 that file's `FROM` line (there are no major tags); `update-images.py` refreshes only the
 Debian layer.
 
-**Admin.** `http://dave.{$DOMAIN}/admin`, user `admin`, password `OWNCAST_ADMIN_PASSWORD`
+**Admin.** `http://stream.{$DOMAIN}/admin`, user `admin`, password `OWNCAST_ADMIN_PASSWORD`
 in `.env` -- the container passes it as `-adminpassword` on every start, so changing it is
 an `.env` edit plus `docker compose up -d owncast`. Every other setting (name, codec,
 variants, chat, stream keys) lives in Owncast's SQLite database under

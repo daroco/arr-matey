@@ -382,7 +382,7 @@ https://listen.{$DOMAIN} {
 # LAN-only route for Owncast (Dave's live streams: web player, chat, /admin).
 # OBS's RTMP ingest (port 1935) never passes through Caddy at all; it's published
 # on the host and never forwarded at the router.
-http://dave.{$DOMAIN} {
+http://stream.{$DOMAIN} {
 	import lanonly
 	reverse_proxy owncast:8080
 }
@@ -396,7 +396,7 @@ http://wiki.{$DOMAIN} {
 
 # Public route for Owncast -- the ONE public block without `import cfonly`, on
 # purpose. Cloudflare's self-serve terms don't allow serving video (HLS segments)
-# through its proxy, so dave.{$DOMAIN} is a DNS-only (grey cloud) record pointing
+# through its proxy, so stream.{$DOMAIN} is a DNS-only (grey cloud) record pointing
 # straight at the WAN IP, and visitors connect from their own addresses, which
 # cfonly would drop. Tradeoff accepted 2026-12-21: this record publishes the home
 # IP; the other public hostnames stay protected because cfonly still drops any
@@ -404,10 +404,10 @@ http://wiki.{$DOMAIN} {
 # only guard. {client_ip} is the real TCP peer (trusted_proxies only trusts
 # Cloudflare ranges). The admin zone is looser than other login zones because the
 # admin UI sends Basic Auth on every polled API call.
-https://dave.{$DOMAIN} {
+https://stream.{$DOMAIN} {
 	import brb
 	rate_limit {
-		zone dave_general {
+		zone stream_general {
 			match {
 				not remote_ip private_ranges
 			}
@@ -415,7 +415,7 @@ https://dave.{$DOMAIN} {
 			events 600
 			window 1m
 		}
-		zone dave_admin {
+		zone stream_admin {
 			match {
 				path /admin* /api/admin/*
 				not remote_ip private_ranges

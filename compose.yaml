@@ -501,8 +501,8 @@ services:
     restart: unless-stopped
 
   # Owncast: Dave's own live-stream server (OBS -> RTMP in, HLS web player + chat out)
-  # at http://dave.${DOMAIN}, LAN-only for now -- no https:// block, no Cloudflare
-  # record (README "Streaming: Owncast" has the open public-exposure decision).
+  # at stream.${DOMAIN}: public through a DNS-only (grey-cloud) record, the one public
+  # Caddy block without cfonly (README "Streaming: Owncast" and the Caddyfile say why).
   # Built locally (Dockerfile.owncast) only to get an ffmpeg with h264_nvenc; the GPU
   # itself is granted in compose.pc.yml, like Jellyfin's. Always on, no profile: idle it
   # is one Go process (ffmpeg only runs while someone is live), and streaming shouldn't
